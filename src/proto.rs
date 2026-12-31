@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 /// De quem assiste para quem compartilha.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToHost {
-    Hello { senha: String, name: String, accepts: Vec<Codec> },
+    Hello { senha: String, name: String, accepts: Vec<Codec>, #[serde(default)] screen: (u32, u32) },
     /// Posição na tela, de 0 a 1.
     Move(f32, f32),
     /// Deslocamento do mouse, para jogos.
@@ -30,6 +30,10 @@ pub enum ToHost {
     Loss(f32),
     NeedKey,
     NextMonitor,
+    /// Texto copiado.
+    Clip(String),
+    /// Este PC não decodifica a tempo: mande uma imagem menor.
+    Slow,
 }
 
 /// De quem compartilha para quem assiste.
@@ -39,6 +43,8 @@ pub enum ToViewer {
     Refused(String),
     /// O ponteiro some quando um jogo assume o mouse.
     PointerVisible(bool),
+    /// Texto copiado.
+    Clip(String),
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -46,6 +52,9 @@ pub struct Format {
     pub codec: Codec,
     pub w: u32,
     pub h: u32,
+    /// Tamanho da tela de origem, para o ponteiro sair na mesma proporção da imagem.
+    #[serde(default)]
+    pub screen: (u32, u32),
     pub name: String,
 }
 

@@ -27,6 +27,7 @@ pub struct App {
     mbps: u32,
     sound: bool,
     control: bool,
+    clip: bool,
     host: Option<Host>,
     copied: Option<Instant>,
     link: String,
@@ -51,6 +52,7 @@ impl App {
             mbps: 30,
             sound: true,
             control: true,
+            clip: true,
             host: None,
             copied: None,
             link: String::new(),
@@ -75,10 +77,11 @@ impl App {
             segments(ui, &mut self.mbps, &[(8, "8 Mbps", None), (15, "15", None), (30, "30", None), (60, "60", None), (100, "100", None)], WIDTH);
             switch(ui, &mut self.sound, "Enviar o som deste computador");
             switch(ui, &mut self.control, "Permitir mouse e teclado");
+            switch(ui, &mut self.clip, "Copiar e colar texto entre os dois computadores");
             if button(ui, Some(Icon::Screen), "Compartilhar esta tela", Tone::Accent, WIDTH).clicked() {
                 let name = if self.name.trim().is_empty() { "Alguém".into() } else { self.name.trim().to_string() };
                 let o = Options { name, size: self.size, fps: self.fps, max_bits: self.mbps * 1_000_000, sound: self.sound };
-                self.host = Some(Host::start(self.rt.handle(), o, self.control, self.screen));
+                self.host = Some(Host::start(self.rt.handle(), o, self.control, self.clip, self.screen));
             }
             return;
         };
@@ -136,6 +139,11 @@ impl App {
             sh.control.store(control, Relaxed);
             self.control = control;
         }
+        let mut clip = sh.clip.load(Relaxed);
+        if switch(ui, &mut clip, "Copiar e colar texto entre os dois computadores").changed() {
+            sh.clip.store(clip, Relaxed);
+            self.clip = clip;
+        }
         if !self.admin && control {
             ui.label(dim("Janelas abertas como administrador só obedecem se este app também for aberto assim."));
             // Reiniciar troca o link; por isso só antes de alguém entrar.
@@ -157,7 +165,7 @@ impl App {
                 viewer::Phase::Watching(who) => {
                     ui.label(strong(format!("Você está vendo a tela de {who}"), 17.0).color(GREEN));
                     ui.label(dim(v.shared.info.lock().unwrap().clone()));
-                    ui.label(dim("Na janela da tela:  Ctrl+Alt+Enter  tela cheia  ·  Ctrl+Alt+M  modo do mouse  ·  Ctrl+Alt+N  outro monitor  ·  Ctrl+Alt+Q  sair"));
+                    ui.label(dim("Leve o mouse ao alto da tela para ver os controles, ou use:  Ctrl+Alt+Enter  tela cheia  ·  Ctrl+Alt+M  modo do mouse  ·  Ctrl+Alt+N  outro monitor  ·  Ctrl+Alt+Q  sair"));
                 }
                 viewer::Phase::Ended(why) => {
                     self.problem = why;

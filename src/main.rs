@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod bar;
+mod clip;
 mod flow;
 mod host;
 mod icons;
@@ -61,7 +63,7 @@ fn round_trip() {
     use std::time::Duration;
     let rt = tokio::runtime::Runtime::new().unwrap();
     let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 30_000_000, sound: false };
-    let h = host::Host::start(rt.handle(), o, false, 0);
+    let h = host::Host::start(rt.handle(), o, false, false, 0);
     let wait = |what: &str, f: &dyn Fn() -> bool| {
         for _ in 0..400 {
             if f() {
@@ -74,6 +76,11 @@ fn round_trip() {
     };
     wait("link", &|| h.shared.link.lock().unwrap().is_some());
     let link = h.shared.link.lock().unwrap().clone().unwrap();
+    // Como a biblioteca da janela principal faz no programa de verdade.
+    use windows::Win32::UI::Input::*;
+    let raw = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, ..Default::default() };
+    // SAFETY: estrutura completa e do tamanho certo.
+    unsafe { RegisterRawInputDevices(&[raw], size_of::<RAWINPUTDEVICE>() as u32).unwrap() };
     println!("{link}\nlink lido de volta: {}", p2p::Link::parse(&link.to_string()) == Some(link.clone()));
     let bad = viewer::Viewer::start(rt.handle(), p2p::Link { senha: p2p::new_password(), ..link.clone() }, "Intruso".into());
     wait("recusa", &|| matches!(*bad.shared.phase.lock().unwrap(), viewer::Phase::Ended(_)));
@@ -83,13 +90,29 @@ fn round_trip() {
     println!("quem compartilha vê: {:?}", h.shared.phase.lock().unwrap());
     h.shared.answer(true);
     wait("imagem", &|| v.shared.shown.load(Relaxed) > 0);
-    for _ in 0..12 {
+    // Tecla F15, que não faz nada, pelo caminho inteiro: janela, rede e contagem do outro lado.
+    std::thread::sleep(Duration::from_secs(1));
+    press_f15();
+    wait("teclado", &|| h.shared.keys.load(Relaxed) >= 2);
+    println!("teclado: {} eventos chegaram", h.shared.keys.load(Relaxed));
+    for _ in 0..8 {
         std::thread::sleep(Duration::from_secs(1));
         println!("envia:  {}\nrecebe: {}", h.shared.info.lock().unwrap(), v.shared.info.lock().unwrap());
     }
     h.shared.kick();
     wait("fim", &|| matches!(*v.shared.phase.lock().unwrap(), viewer::Phase::Ended(_)));
     println!("fim: {:?} / {:?}", v.shared.phase.lock().unwrap(), h.shared.phase.lock().unwrap());
+}
+
+#[cfg(debug_assertions)]
+fn press_f15() {
+    use windows::Win32::UI::Input::KeyboardAndMouse::*;
+    for up in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        let ki = KEYBDINPUT { wScan: 0x66, dwFlags: KEYEVENTF_SCANCODE | up, ..Default::default() };
+        // SAFETY: estrutura completa e do tamanho certo.
+        unsafe { SendInput(&[INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } }], size_of::<INPUT>() as i32) };
+        std::thread::sleep(std::time::Duration::from_millis(40));
+    }
 }
 
 fn main() -> eframe::Result {

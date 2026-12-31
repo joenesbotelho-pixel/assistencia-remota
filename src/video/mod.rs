@@ -243,4 +243,48 @@ mod tests {
         }
         assert!(worked.contains(&"libx264"), "o processador tem de funcionar em qualquer PC");
     }
+
+    /// Memória só deste processo, em MB.
+    fn memory() -> f64 {
+        use windows::Win32::System::ProcessStatus::*;
+        let mut c = PROCESS_MEMORY_COUNTERS_EX { cb: size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32, ..Default::default() };
+        // SAFETY: estrutura local com o tamanho informado.
+        unsafe { GetProcessMemoryInfo(windows::Win32::System::Threading::GetCurrentProcess(), &mut c as *mut _ as _, c.cb).unwrap() };
+        c.PrivateUsage as f64 / 1e6
+    }
+
+    /// Demorado: `cargo test memoria -- --ignored --nocapture --test-threads=1`.
+    #[test]
+    #[ignore]
+    fn memoria_nao_cresce() {
+        let gpu = Gpu::new(None).unwrap();
+        for (codec, id) in [(Codec::Hevc, "hevc_amf"), (Codec::Hevc, "hevc_qsv:mem"), (Codec::H264, "h264_qsv:mem"), (Codec::H264, "libx264")] {
+            let s = Settings { w: W, h: H, fps: 60, bitrate: 10_000_000 };
+            let Ok(mut enc) = Encoder::open(&gpu, codec, id, id, &s) else { continue };
+            let conv = Convert::new(&gpu, (W, H), (W, H), true).unwrap();
+            let back = Convert::new(&gpu, (W, H), (W, H), false).unwrap();
+            let bgra = Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+            let (from, to) = (gpu.texture(W, H, bgra, D3D11_BIND_RENDER_TARGET).unwrap(), gpu.texture(W, H, bgra, D3D11_BIND_RENDER_TARGET).unwrap());
+            let mut dec = Decoder::new(&gpu, codec, true).unwrap();
+            let mut marks = vec![];
+            for i in 0..1500 {
+                if i % 300 == 0 {
+                    marks.push(memory().round());
+                }
+                conv.run(&from, 0, &enc.canvas().unwrap(), None, None).unwrap();
+                enc.encode(i == 0, Instant::now(), |p| dec.decode(&p.data, |pic| back.run(pic.texture, pic.slice, &to, Some(pic.area), None).unwrap()).unwrap()).unwrap();
+            }
+            println!("{id}: 1500 quadros {marks:?} MB");
+            let mut marks = vec![];
+            for i in 0..40 {
+                if i % 8 == 0 {
+                    marks.push(memory().round());
+                }
+                enc.set_bitrate(5_000_000 + i * 200_000).unwrap();
+                conv.run(&from, 0, &enc.canvas().unwrap(), None, None).unwrap();
+                enc.encode(true, Instant::now(), |_| ()).unwrap();
+            }
+            println!("{id}: 40 trocas de taxa {marks:?} MB");
+        }
+    }
 }

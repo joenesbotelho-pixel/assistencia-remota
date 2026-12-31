@@ -2,6 +2,8 @@
 //! A janela é do Windows, sem a biblioteca de interface: a imagem vai do decodificador à
 //! tela sem sair da placa e sem esperar a atualização do monitor.
 use crate::audio::Player;
+use crate::bar::{Action, Bar, Button};
+use crate::clip::Clip;
 use crate::p2p::{self, Link};
 use crate::proto::{self, Control, Format, ToHost, ToViewer};
 use crate::tunnel::{Assembler, Event, Frame, SOUND, VIDEO};
@@ -90,6 +92,10 @@ struct Link2 {
     pointer: Mutex<Option<Pointer>>,
     /// Tamanho da imagem, para achar as faixas pretas.
     picture: Mutex<(u32, u32)>,
+    /// Tamanho da tela remota, que dá a escala do ponteiro.
+    remote: Mutex<(u32, u32)>,
+    /// A pessoa quer dividir a área de transferência.
+    clip: AtomicBool,
     title: Mutex<String>,
 }
 
@@ -113,7 +119,9 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
     let (ep, conn) = p2p::join(link.pc).await?;
     *slot.lock().unwrap() = Some(conn.clone());
     let (mut tx, mut rx) = conn.open_bi().await.map_err(|_| GONE)?;
-    proto::write(&mut tx, &proto::json(&ToHost::Hello { senha: link.senha, name, accepts: codecs })).await.ok_or(GONE)?;
+    // A maior tela daqui: a janela pode ir para qualquer uma.
+    let screen = crate::video::capture::monitors().iter().map(|m| ((m.rect.right - m.rect.left) as u32, (m.rect.bottom - m.rect.top) as u32)).max_by_key(|s| s.0 * s.1).unwrap_or_default();
+    proto::write(&mut tx, &proto::json(&ToHost::Hello { senha: link.senha, name, accepts: codecs, screen })).await.ok_or(GONE)?;
     *sh.phase.lock().unwrap() = Phase::Asking;
     let who = match proto::read_control::<ToViewer>(&mut rx).await {
         Some(Control::Msg(ToViewer::Welcome { name })) => name,
@@ -130,6 +138,8 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
         grabbed: AtomicBool::new(false),
         pointer: Mutex::default(),
         picture: Mutex::new((16, 9)),
+        remote: Mutex::default(),
+        clip: AtomicBool::new(true),
         title: Mutex::new(who.clone()),
     });
     let writer = tokio::spawn(write_all(tx, queue));
@@ -142,6 +152,12 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
         l2.conn.close(0u32.into(), b"");
     });
     let sound = sound_thread(conn.clone());
+    let l4 = l.clone();
+    let clip = Clip::watch(move |t| {
+        if l4.clip.load(Relaxed) {
+            let _ = l4.out.send(ToHost::Clip(t));
+        }
+    });
     let l3 = l.clone();
     let control = tokio::spawn(async move {
         while let Some(m) = proto::read_control::<ToViewer>(&mut rx).await {
@@ -150,6 +166,7 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
                     l3.grabbed.store(!v, Relaxed);
                     l3.post(WM_MODE);
                 }
+                Control::Msg(ToViewer::Clip(t)) if l3.clip.load(Relaxed) => clip.set(t),
                 Control::Pointer(p) => {
                     *l3.pointer.lock().unwrap() = Some(p);
                     l3.post(WM_POINTER_SHAPE);
@@ -192,10 +209,10 @@ async fn receive(conn: &Connection, l: &Link2, screen: &Sender<ToScreen>, sound:
         let now = Instant::now();
         for e in a.poll(p2p::path(conn).0, now) {
             let _ = match e {
+                // Confirmado só depois de decodificar: um PC lento também conta como fila.
                 Event::Ready(f) => {
-                    let n = f.number;
                     let _ = screen.send(ToScreen::Frame(f, now));
-                    l.out.send(ToHost::Got(n))
+                    Ok(())
                 }
                 Event::Ask(n, which) => l.out.send(ToHost::Ask(n, which)),
                 Event::NeedKey => l.out.send(ToHost::NeedKey),
@@ -322,6 +339,34 @@ impl Screen {
     }
 }
 
+/// Espera a placa terminar, sem ocupar o processador.
+struct Gate(ID3D11Query, ID3D11DeviceContext);
+
+impl Gate {
+    fn new(gpu: &Gpu) -> Result<Gate> {
+        let mut q = None;
+        // SAFETY: consulta de evento simples.
+        unsafe { gpu.dev.CreateQuery(&D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 }, Some(&mut q))? };
+        Ok(Gate(q.unwrap(), gpu.ctx.clone()))
+    }
+
+    fn wait(&self) {
+        // SAFETY: a consulta pertence a este contexto.
+        unsafe {
+            self.1.End(&self.0);
+            self.1.Flush();
+            let (mut done, t) = (0i32, Instant::now());
+            while t.elapsed() < Duration::from_millis(200) {
+                let _ = self.1.GetData(&self.0, Some(&mut done as *mut _ as _), 4, 0);
+                if done != 0 {
+                    return;
+                }
+                std::thread::sleep(Duration::from_micros(300));
+            }
+        }
+    }
+}
+
 fn client(h: HWND) -> (u32, u32) {
     let mut r = RECT::default();
     // SAFETY: estrutura local.
@@ -345,17 +390,23 @@ fn draw_loop(l: &Link2, sh: &Shared, gpu: Gpu, hwnd: HWND, rx: Receiver<ToScreen
     let mut dec: Option<(Decoder, Format)> = None;
     let (mut soft, mut errors) = (false, 0);
     let (mut second, mut shown, mut bytes, mut delay) = (Instant::now(), 0, 0, 0f32);
+    let gate = Gate::new(&gpu)?;
+    let mut busy = 0;
     let mut waiting = rx.recv().ok();
     while let Some(m) = waiting.take() {
         let mut stamp = None;
         match m {
             ToScreen::Redraw => {}
             ToScreen::Frame(f, at) => {
+                let start = Instant::now();
                 bytes += f.data.len();
                 let data = if f.kind == 2 {
                     let Some((format, data)) = proto::split_format(&f.data) else { return Err(fail("quadro inválido")) };
                     if dec.as_ref().is_none_or(|d| d.1 != format) {
                         *l.picture.lock().unwrap() = (format.w, format.h);
+                        *l.remote.lock().unwrap() = format.screen;
+                        l.post(WM_POINTER_SHAPE);
+                        busy = 0;
                         dec = Some((Decoder::new(&gpu, format.codec, !soft)?, format));
                     }
                     data
@@ -363,12 +414,21 @@ fn draw_loop(l: &Link2, sh: &Shared, gpu: Gpu, hwnd: HWND, rx: Receiver<ToScreen
                     &f.data
                 };
                 let Some((d, _)) = &mut dec else {
+                    let _ = l.out.send(ToHost::Got(f.number));
                     waiting = rx.recv().ok();
                     continue;
                 };
                 let mut kept = Ok(());
                 let r = d.decode(data, |p| kept = s.keep(p.texture, p.slice, p.area));
                 kept?;
+                gate.wait();
+                let _ = l.out.send(ToHost::Got(f.number));
+                // Mais de 14 ms por quadro, sempre: não dá 60 por segundo.
+                busy = if start.elapsed() > Duration::from_millis(14) { busy + 1 } else { (busy - 1i32).max(0) };
+                if busy > 90 {
+                    busy = 0;
+                    let _ = l.out.send(ToHost::Slow);
+                }
                 if r.is_err() || (!soft && !d.hardware) {
                     if let Err(e) = &r {
                         eprintln!("quadro: {}", e.message());
@@ -441,6 +501,10 @@ struct Win {
     captured: Cell<bool>,
     focused: Cell<bool>,
     cursor: Cell<HCURSOR>,
+    /// Desenho original do ponteiro, para refazê-lo quando a janela muda de tamanho.
+    shape: RefCell<Option<Pointer>>,
+    scale: Cell<f64>,
+    bar: RefCell<Option<std::rc::Rc<Bar>>>,
     placement: Cell<Option<WINDOWPLACEMENT>>,
     /// Teclas apertadas, para reconhecer os atalhos daqui.
     down: RefCell<HashSet<u32>>,
@@ -469,6 +533,9 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
             captured: Cell::new(false),
             focused: Cell::new(false),
             cursor: Cell::new(LoadCursorW(None, IDC_ARROW)?),
+            shape: RefCell::default(),
+            scale: Cell::new(0.0),
+            bar: RefCell::default(),
             placement: Cell::new(None),
             down: RefCell::default(),
             buttons: Cell::new(0),
@@ -481,9 +548,24 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
         l.window.store(hwnd.0 as isize, Relaxed);
         let raw = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 2, dwFlags: RAWINPUTDEVICE_FLAGS(0), hwndTarget: hwnd };
         RegisterRawInputDevices(&[raw], size_of::<RAWINPUTDEVICE>() as u32)?;
+        // A biblioteca da janela principal registra o teclado assim, e aí o Windows não chama
+        // o gancho abaixo para o próprio programa.
+        let keys = RAWINPUTDEVICE { usUsagePage: 1, usUsage: 6, dwFlags: RIDEV_REMOVE, hwndTarget: HWND::default() };
+        let _ = RegisterRawInputDevices(&[keys], size_of::<RAWINPUTDEVICE>() as u32);
         // O gancho entrega à outra máquina também Alt+Tab e a tecla Windows, só com esta janela em foco.
         let hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard), Some(inst), 0)?;
+        let bar = Bar::new(hwnd, Box::new(|a| {
+            if let Some(w) = win() {
+                w.act(a);
+            }
+        }))?;
+        *state.bar.borrow_mut() = Some(bar.clone());
+        state.full_screen(hwnd);
         let _ = SetForegroundWindow(hwnd);
+        state.refresh_bar();
+        // Aparece no começo, para a pessoa saber que existe.
+        bar.show(Duration::from_secs(5));
+        SetTimer(Some(hwnd), 1, 200, None);
 
         let gpu = Gpu::new(None)?;
         let far = Free(hwnd);
@@ -505,6 +587,7 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
         // Solta o canal do desenho, que termina sozinho.
         WIN.with(|w| w.borrow_mut().take());
         drop(state);
+        drop(bar);
         let _ = ClipCursor(None);
         let _ = draw.join();
         Ok(())
@@ -514,6 +597,96 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
 impl Win {
     fn send(&self, m: ToHost) {
         let _ = self.l.out.send(m);
+    }
+
+    unsafe fn act(&self, a: Action) {
+        let h = HWND(self.l.window.load(Relaxed) as _);
+        match a {
+            Action::Mouse => {
+                self.mode.set(match self.mode.get() {
+                    Mouse::Auto => Mouse::Game,
+                    Mouse::Game => Mouse::Desk,
+                    Mouse::Desk => Mouse::Auto,
+                });
+                self.update(h);
+            }
+            Action::Clip => {
+                self.l.clip.fetch_xor(true, Relaxed);
+            }
+            Action::Monitor => self.send(ToHost::NextMonitor),
+            Action::FullScreen => self.full_screen(h),
+            Action::Close => {
+                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                return;
+            }
+        }
+        self.refresh_bar();
+    }
+
+    fn refresh_bar(&self) {
+        let bar = self.bar.borrow().clone();
+        let Some(bar) = bar else { return };
+        // SAFETY: leitura simples do tamanho guardado.
+        let full = {
+            let p = self.placement.take();
+            self.placement.set(p);
+            p.is_some()
+        };
+        let mouse = match self.mode.get() {
+            Mouse::Auto => "Mouse automático",
+            Mouse::Game => "Mouse de jogo",
+            Mouse::Desk => "Mouse normal",
+        };
+        let clip = self.l.clip.load(Relaxed);
+        let b = |action, icon, text: &str, on| Button { action, icon, text: text.into(), on };
+        bar.set(
+            format!("{} · {}", self.who, self.l.title.lock().unwrap()),
+            vec![
+                b(Action::Mouse, 0xe33a, mouse, self.mode.get() == Mouse::Game),
+                b(Action::Clip, 0xe198, if clip { "Copiar e colar ligado" } else { "Copiar e colar desligado" }, clip),
+                b(Action::Monitor, 0xe32e, "Outro monitor", false),
+                b(Action::FullScreen, 0xe1d0, if full { "Sair da tela cheia" } else { "Tela cheia" }, false),
+                b(Action::Close, 0xe4f6, "Encerrar", false),
+            ],
+        );
+    }
+
+    /// Refaz o ponteiro no tamanho em que a imagem aparece aqui.
+    unsafe fn pointer(&self, h: HWND) {
+        if let Some(p) = self.l.pointer.lock().unwrap().take() {
+            *self.shape.borrow_mut() = Some(p);
+            self.scale.set(0.0);
+        }
+        let (from, r) = (*self.l.remote.lock().unwrap(), place(*self.l.picture.lock().unwrap(), client(h)));
+        let k = if from.0 == 0 { 1.0 } else { ((r.right - r.left) as f64 / from.0 as f64).clamp(0.2, 2.0) };
+        if (self.scale.get() - k).abs() < 0.01 {
+            return;
+        }
+        if let Some(c) = self.shape.borrow().as_ref().and_then(|p| cursor(&resize(p, k))) {
+            self.scale.set(k);
+            let old = self.cursor.replace(c);
+            if !self.captured.get() {
+                SetCursor(Some(c));
+            }
+            let _ = DestroyCursor(old); // o do sistema não é destruído, só recusa
+        }
+    }
+
+    /// Uma tecla, venha do gancho ou da janela.
+    unsafe fn key(&self, vk: u32, scan: u32, ext: bool, down: bool) {
+        // AltGr gera um Ctrl falso, com código fora da faixa; o outro lado gera o dele.
+        if scan == 0 || scan > 0xFF {
+            return;
+        }
+        let held = |v: [VIRTUAL_KEY; 3]| v.iter().any(|v| self.down.borrow().contains(&(v.0 as u32)));
+        let (ctrl, alt) = (held([VK_CONTROL, VK_LCONTROL, VK_RCONTROL]), held([VK_MENU, VK_LMENU, VK_RMENU]));
+        let again = self.down.borrow().contains(&vk);
+        if down && ctrl && alt && !again && self.shortcut(vk) {
+            return;
+        }
+        if down { self.down.borrow_mut().insert(vk) } else { self.down.borrow_mut().remove(&vk) };
+        // O Windows marca o Shift direito como estendido, mas o teclado não.
+        self.send(ToHost::Key(scan as u16, ext && scan != 0x36, down));
     }
 
     /// Prende ou solta o mouse conforme o modo, o foco e o que o jogo pediu.
@@ -569,23 +742,15 @@ impl Win {
 
     /// Atalhos daqui, com Ctrl+Alt. `true` se a tecla era um deles.
     unsafe fn shortcut(&self, vk: u32) -> bool {
-        let h = HWND(self.l.window.load(Relaxed) as _);
-        match VIRTUAL_KEY(vk as u16) {
-            VK_RETURN => self.full_screen(h),
-            VK_M => {
-                self.mode.set(match self.mode.get() {
-                    Mouse::Auto => Mouse::Game,
-                    Mouse::Game => Mouse::Desk,
-                    Mouse::Desk => Mouse::Auto,
-                });
-                self.update(h);
-                self.title(h);
-            }
-            VK_N => self.send(ToHost::NextMonitor),
-            VK_Q => {
-                let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-            }
+        self.act(match VIRTUAL_KEY(vk as u16) {
+            VK_RETURN => Action::FullScreen,
+            VK_M => Action::Mouse,
+            VK_N => Action::Monitor,
+            VK_Q => Action::Close,
             _ => return false,
+        });
+        if let Some(b) = self.bar.borrow().as_ref() {
+            b.show(Duration::from_millis(1500));
         }
         // As teclas do atalho já foram enviadas como apertadas.
         self.send(ToHost::ReleaseAll);
@@ -616,20 +781,38 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
         return pass();
     }
     let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
-    // AltGr gera um Ctrl falso, com código fora da faixa; o outro lado gera o dele.
-    if k.scanCode > 0xFF || k.scanCode == 0 {
-        return LRESULT(1);
-    }
-    let held = |v: [VIRTUAL_KEY; 2]| v.iter().any(|v| w.down.borrow().contains(&(v.0 as u32)));
-    if down && held([VK_LCONTROL, VK_RCONTROL]) && held([VK_LMENU, VK_RMENU]) && !w.down.borrow().contains(&k.vkCode) && w.shortcut(k.vkCode) {
-        w.down.borrow_mut().insert(k.vkCode);
-        return LRESULT(1);
-    }
-    if down { w.down.borrow_mut().insert(k.vkCode) } else { w.down.borrow_mut().remove(&k.vkCode) };
-    // O Windows marca o Shift direito como estendido, mas o teclado não.
-    let ext = k.flags.0 & LLKHF_EXTENDED.0 != 0 && k.scanCode != 0x36;
-    w.send(ToHost::Key(k.scanCode as u16, ext, down));
+    w.key(k.vkCode, k.scanCode, k.flags.0 & LLKHF_EXTENDED.0 != 0, down);
     LRESULT(1)
+}
+
+/// Muda o tamanho do ponteiro pela média dos pontos, para não serrilhar.
+fn resize(p: &Pointer, k: f64) -> Pointer {
+    // Nunca tão pequeno que suma.
+    let k = k.max(12.0 / p.h.max(1) as f64).min(k.max(1.0));
+    let size = |v: u32| ((v as f64 * k).round() as u32).max(1);
+    let (w, h) = (size(p.w), size(p.h));
+    let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+    let span = |i: u32, n: u32, of: u32| {
+        let a = (i as u64 * of as u64 / n as u64) as u32;
+        a..(((i + 1) as u64 * of as u64).div_ceil(n as u64) as u32).clamp(a + 1, of)
+    };
+    for y in 0..h {
+        for x in 0..w {
+            let (mut c, mut a, mut n) = ([0u32; 3], 0u32, 0u32);
+            for sy in span(y, h, p.h) {
+                for sx in span(x, w, p.w) {
+                    let q = &p.bgra[((sy * p.w + sx) * 4) as usize..][..4];
+                    // Pontos transparentes não podem escurecer a borda.
+                    (0..3).for_each(|i| c[i] += q[i] as u32 * q[3] as u32);
+                    a += q[3] as u32;
+                    n += 1;
+                }
+            }
+            bgra.extend(c.map(|v| (v / a.max(1)) as u8));
+            bgra.push((a / n) as u8);
+        }
+    }
+    Pointer { w, h, hot: ((p.hot.0 as f64 * k) as i32, (p.hot.1 as f64 * k) as i32), bgra }
 }
 
 /// Monta o ponteiro do Windows com o desenho que veio do outro lado.
@@ -670,27 +853,49 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             w.buttons.set(0);
             w.send(ToHost::ReleaseAll);
             w.update(h);
+            if let Some(b) = w.bar.borrow().as_ref() {
+                b.hide();
+            }
         }
         WM_SIZE | WM_MOVE => {
             w.update(h);
+            w.pointer(h);
+            if let Some(b) = w.bar.borrow().as_ref() {
+                b.place();
+            }
             let _ = w.screen.send(ToScreen::Redraw);
         }
         WM_MODE => w.update(h),
-        WM_TITLE => w.title(h),
-        WM_POINTER_SHAPE => {
-            let p = w.l.pointer.lock().unwrap().take();
-            if let Some(c) = p.and_then(|p| cursor(&p)) {
-                let old = w.cursor.replace(c);
-                w.update(h);
-                let _ = DestroyCursor(old); // o do sistema não é destruído, só recusa
+        WM_TITLE => {
+            w.title(h);
+            w.refresh_bar();
+        }
+        WM_TIMER => {
+            if let Some(b) = w.bar.borrow().as_ref() {
+                b.tick();
             }
         }
+        // Só chegam aqui se o gancho não as pegou.
+        WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
+            if GetMessageExtraInfo().0 as usize != crate::input::MARK {
+                w.key(wp.0 as u32, (lp.0 >> 16 & 0xFF) as u32, lp.0 >> 24 & 1 == 1, matches!(msg, WM_KEYDOWN | WM_SYSKEYDOWN));
+            }
+        }
+        WM_POINTER_SHAPE => w.pointer(h),
         WM_SETCURSOR if lp.0 as u32 & 0xFFFF == HTCLIENT => {
             SetCursor(if w.captured.get() { None } else { Some(w.cursor.get()) });
             return LRESULT(1);
         }
         WM_MOUSEMOVE if !w.captured.get() => {
-            let ((x, y), r) = (xy(), place(*w.l.picture.lock().unwrap(), client(h)));
+            let (x, y) = xy();
+            // Encostar no alto, perto do meio, chama os controles.
+            let (ww, _) = client(h);
+            if y <= 2 && w.buttons.get() == 0 && (x - ww as i32 / 2).abs() < ww as i32 / 4 {
+                if let Some(b) = w.bar.borrow().as_ref() {
+                    b.show(Duration::from_millis(1200));
+                }
+            }
+            let r = place(*w.l.picture.lock().unwrap(), client(h));
             let at = |v: i32, a: i32, b: i32| ((v - a) as f32 / (b - a - 1).max(1) as f32).clamp(0.0, 1.0);
             w.send(ToHost::Move(at(x, r.left, r.right), at(y, r.top, r.bottom)));
         }
@@ -723,6 +928,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ponteiro_diminui_junto_com_a_imagem() {
+        let p = Pointer { w: 96, h: 96, hot: (48, 24), bgra: [10, 20, 30, 255].repeat(96 * 96) };
+        let s = resize(&p, 1366.0 / 3840.0);
+        assert_eq!((s.w, s.h, s.hot), (34, 34, (17, 8)));
+        assert_eq!(s.bgra.len(), 34 * 34 * 4);
+        assert_eq!(s.bgra[..4], [10, 20, 30, 255]);
+        assert_eq!(resize(&Pointer { w: 32, h: 32, ..p.clone() }, 0.1).h, 12);
+    }
 
     #[test]
     fn imagem_centralizada_sem_distorcer() {

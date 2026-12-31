@@ -9,6 +9,7 @@ use crate::video::convert::Convert;
 use crate::video::encode::{Encoder, Settings};
 use crate::video::{fit, Codec, Gpu};
 use crate::audio;
+use crate::clip::Clip;
 use bytes::Bytes;
 use iroh::endpoint::{Connection, RecvStream, SendStream};
 use iroh::Endpoint;
@@ -50,6 +51,9 @@ pub struct Shared {
     /// Linha com o que está sendo enviado.
     pub info: Mutex<String>,
     pub control: AtomicBool,
+    pub clip: AtomicBool,
+    /// Teclas recebidas, para os testes.
+    pub keys: AtomicUsize,
     pub monitor: AtomicUsize,
     answer: Mutex<Option<oneshot::Sender<bool>>>,
     current: Mutex<Option<Connection>>,
@@ -83,8 +87,8 @@ pub struct Host {
 }
 
 impl Host {
-    pub fn start(rt: &Handle, o: Options, control: bool, monitor: usize) -> Host {
-        let shared = Arc::new(Shared { control: control.into(), monitor: monitor.into(), ..Default::default() });
+    pub fn start(rt: &Handle, o: Options, control: bool, clip: bool, monitor: usize) -> Host {
+        let shared = Arc::new(Shared { control: control.into(), clip: clip.into(), monitor: monitor.into(), ..Default::default() });
         let slot = Arc::new(Mutex::new(None));
         let (sh, keep) = (shared.clone(), slot.clone());
         let task = rt.spawn(async move {
@@ -126,11 +130,11 @@ async fn greet(conn: Connection, sh: &Arc<Shared>, o: Options, senha: &str, pace
     let hello = async {
         let (tx, mut rx) = conn.accept_bi().await.ok()?;
         match proto::read_control::<ToHost>(&mut rx).await? {
-            Control::Msg(ToHost::Hello { senha, name, accepts }) => Some((tx, rx, senha, name, accepts)),
+            Control::Msg(ToHost::Hello { senha, name, accepts, screen }) => Some((tx, rx, senha, name, (accepts, screen))),
             _ => None,
         }
     };
-    let Ok(Some((mut tx, rx, got, name, accepts))) = tokio::time::timeout(Duration::from_secs(10), hello).await else { return };
+    let Ok(Some((mut tx, rx, got, name, able))) = tokio::time::timeout(Duration::from_secs(10), hello).await else { return };
     let refuse = |why: &str| proto::json(&ToViewer::Refused(why.into()));
     // Compara tudo sempre, para o tempo de resposta não dar pistas.
     let same = got.len() == senha.len() && got.bytes().zip(senha.bytes()).fold(0, |d, (a, b)| d | (a ^ b)) == 0;
@@ -159,7 +163,7 @@ async fn greet(conn: Connection, sh: &Arc<Shared>, o: Options, senha: &str, pace
     if yes {
         *sh.current.lock().unwrap() = Some(conn.clone());
         sh.set(Phase::Connected(name));
-        serve(&conn, sh, o, tx, rx, accepts, pace).await;
+        serve(&conn, sh, o, tx, rx, able, pace).await;
         sh.current.lock().unwrap().take();
         conn.close(1u32.into(), "O compartilhamento foi encerrado.".as_bytes());
     } else {
@@ -181,10 +185,11 @@ struct Session {
     packer: Mutex<Packer>,
     screen: Arc<Mutex<RECT>>,
     need_key: AtomicBool,
+    slow: AtomicBool,
     pace: Pace,
 }
 
-async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStream, mut rx: RecvStream, accepts: Vec<Codec>, pace: Pace) {
+async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStream, mut rx: RecvStream, (accepts, screen): (Vec<Codec>, (u32, u32)), pace: Pace) {
     let (out, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
     let _ = out.send(proto::json(&ToViewer::Welcome { name: o.name.clone() }));
     let writer = tokio::spawn(async move {
@@ -202,17 +207,24 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
         packer: Mutex::default(),
         screen: Arc::default(),
         need_key: AtomicBool::new(true),
+        slow: AtomicBool::new(false),
         pace,
     });
     let (keys, events) = std::sync::mpsc::channel::<ToHost>();
-    let screen = s.screen.clone();
+    let (c, sh2) = (s.out.clone(), sh.clone());
+    let clip = Clip::watch(move |t| {
+        if sh2.clip.load(Relaxed) {
+            let _ = c.send(proto::json(&ToViewer::Clip(t)));
+        }
+    });
+    let place = s.screen.clone();
     std::thread::spawn(move || {
-        let mut i = Input::new(screen);
+        let mut i = Input::new(place);
         events.iter().for_each(|e| i.apply(&e));
     });
     let sound = o.sound;
     let (v, a) = (s.clone(), conn.clone());
-    std::thread::spawn(move || video(&v, &o, &accepts));
+    std::thread::spawn(move || video(&v, &o, &accepts, screen));
     if sound {
         std::thread::spawn(move || {
             let c = a.clone();
@@ -253,8 +265,17 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
                 let n = monitors().len().max(1);
                 sh.monitor.store((sh.monitor.load(Relaxed) + 1) % n, Relaxed);
             }
+            ToHost::Clip(t) => {
+                if sh.clip.load(Relaxed) {
+                    clip.set(t);
+                }
+            }
+            ToHost::Slow => s.slow.store(true, Relaxed),
             ToHost::Hello { .. } => {}
             m => {
+                if matches!(m, ToHost::Key(..)) {
+                    sh.keys.fetch_add(1, Relaxed);
+                }
                 let now_allowed = sh.control.load(Relaxed);
                 if allowed && !now_allowed {
                     let _ = keys.send(ToHost::ReleaseAll);
@@ -270,11 +291,11 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
 }
 
 /// Captura, codifica e envia até a conexão fechar.
-fn video(s: &Session, o: &Options, accepts: &[Codec]) {
+fn video(s: &Session, o: &Options, accepts: &[Codec], screen: (u32, u32)) {
     let _smooth = crate::Smooth::new();
     // SAFETY: pede ao Windows para não apagar a tela; vale só para esta thread.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-    let mut st = Stream { number: 0, bad: vec![], max: o.size, visible: true, hidden_since: None };
+    let mut st = Stream { number: 0, bad: vec![], max: o.size, screen, visible: true, hidden_since: None };
     while s.conn.close_reason().is_none() {
         let list = monitors();
         let index = s.shared.monitor.load(Relaxed);
@@ -298,6 +319,8 @@ struct Stream {
     /// Codificadores que falharam nesta sessão.
     bad: Vec<&'static str>,
     max: (u32, u32),
+    /// Tela de quem assiste: mais pontos que ela mostra seriam só atraso.
+    screen: (u32, u32),
     visible: bool,
     hidden_since: Option<Instant>,
 }
@@ -309,12 +332,15 @@ impl Stream {
     fn run(&mut self, s: &Session, o: &Options, accepts: &[Codec], m: &Monitor, index: usize) -> windows::core::Result<()> {
         let gpu = Gpu::new(Some(&m.adapter))?;
         let mut cap = Capture::new(&gpu, m)?;
-        let (w, h) = fit(cap.w, cap.h, self.max);
+        let (mut w, mut h) = fit(cap.w, cap.h, self.max);
+        if self.screen.0 >= 640 && self.screen.1 >= 480 {
+            (w, h) = fit(w, h, self.screen);
+        }
         let bits = s.flow.lock().unwrap().bits();
         let mut enc = Encoder::best(&gpu, accepts, &self.bad, &Settings { w, h, fps: o.fps, bitrate: bits })?;
         let conv = Convert::new(&gpu, (cap.w, cap.h), (enc.w, enc.h), true)?;
         conv.rotate(cap.rotation);
-        let format = Format { codec: enc.codec, w: enc.w, h: enc.h, name: enc.name.clone() };
+        let format = Format { codec: enc.codec, w: enc.w, h: enc.h, screen: (cap.w, cap.h), name: enc.name.clone() };
         s.need_key.store(true, Relaxed);
         let step = Duration::from_secs_f64(1.0 / o.fps as f64);
         let mut due = Instant::now();
@@ -383,7 +409,8 @@ impl Stream {
             bytes += sent;
             // Se este PC não acompanha, menos pontos na tela é melhor que atraso.
             slow = if born.elapsed() > step.mul_f64(1.15) { slow + 1 } else { slow.saturating_sub(1) };
-            if slow > o.fps && enc.h > 720 {
+            let far = s.slow.swap(false, Relaxed);
+            if (slow > o.fps || far) && enc.h > 540 {
                 self.max = fit(enc.w, enc.h, (enc.w * 3 / 4, enc.h * 3 / 4));
                 return Ok(());
             }
