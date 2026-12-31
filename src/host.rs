@@ -7,6 +7,7 @@ use crate::proto::{self, Control, Format, ToHost, ToViewer};
 use crate::tunnel::{Frame, Pace, Packer, SOUND};
 use crate::video::capture::{monitors, Capture, Grab, Monitor};
 use crate::video::convert::Convert;
+use crate::video::mode::Fitted;
 use crate::video::encode::{Encoder, Settings};
 use crate::video::{fit, Codec, Gpu};
 use crate::audio;
@@ -31,6 +32,8 @@ pub struct Options {
     pub fps: u32,
     pub max_bits: u32,
     pub sound: bool,
+    /// Pôr o monitor na resolução de quem assiste.
+    pub adapt: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Default)]
@@ -315,6 +318,8 @@ fn video(s: &Session, o: &Options, accepts: &[Codec], screen: (u32, u32)) {
     // SAFETY: pede ao Windows para não apagar a tela; vale só para esta thread.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
     let mut st = Stream { number: 0, bad: vec![], max: o.size, screen, visible: true, hidden_since: None, seen: (0, 0), shape: None };
+    // Monitor já ajustado à tela de quem assiste; ao sair daqui, volta ao que era.
+    let mut fitted: Option<(usize, Option<Fitted>)> = None;
     while s.conn.close_reason().is_none() {
         let list = monitors();
         let index = s.shared.monitor.load(Relaxed);
@@ -322,6 +327,16 @@ fn video(s: &Session, o: &Options, accepts: &[Codec], screen: (u32, u32)) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         };
+        if o.adapt && fitted.as_ref().is_none_or(|f| f.0 != index) {
+            drop(fitted.take()); // o monitor anterior volta antes de mexer no próximo
+            let f = Fitted::new(m, screen);
+            let changed = f.is_some();
+            fitted = Some((index, f));
+            if changed {
+                std::thread::sleep(Duration::from_millis(300));
+                continue;
+            }
+        }
         *s.screen.lock().unwrap() = m.rect;
         // Troca de resolução, bloqueio e o aviso do Windows de administrador derrubam a
         // captura por um instante: recomeça até voltar.

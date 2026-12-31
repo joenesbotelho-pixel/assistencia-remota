@@ -6,6 +6,7 @@ pub mod convert;
 pub mod decode;
 pub mod encode;
 pub mod measure;
+pub mod mode;
 
 pub use crate::proto::Codec;
 use ffmpeg_sys_next as ff;

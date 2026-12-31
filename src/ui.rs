@@ -30,6 +30,7 @@ pub struct App {
     sound: bool,
     control: bool,
     clip: bool,
+    adapt: bool,
     host: Option<Host>,
     copied: Option<Instant>,
     link: String,
@@ -62,6 +63,7 @@ impl App {
             sound: true,
             control: true,
             clip: true,
+            adapt: true,
             host: None,
             copied: None,
             link: String::new(),
@@ -116,12 +118,18 @@ impl App {
                 let list: Vec<_> = self.screens.iter().enumerate().map(|(i, s)| (i, s.as_str(), None)).collect();
                 segments(ui, &mut self.screen, &list, WIDTH);
             }
+            if button(ui, Some(Icon::Screen), "Compartilhar esta tela", Tone::Accent, WIDTH).clicked() {
+                let name = if self.name.trim().is_empty() { "Alguém".into() } else { self.name.trim().to_string() };
+                let o = Options { name, size: self.size, fps: self.fps, max_bits: self.mbps * 1_000_000, sound: self.sound, adapt: self.adapt };
+                self.host = Some(Host::start(self.rt.handle(), o, self.control, self.clip, self.screen));
+            }
             ui.label(dim("Resolução"));
             segments(ui, &mut self.size, &[((8192, 8192), "Original", None), ((2560, 1440), "1440p", None), ((1920, 1080), "1080p", None), ((1280, 720), "720p", None)], WIDTH);
             ui.label(dim("Quadros por segundo"));
             segments(ui, &mut self.fps, &[(30, "30", None), (60, "60", None), (120, "120", None), (144, "144", None)], WIDTH);
             ui.label(dim("Limite de internet (baixa sozinho se a rede não aguentar)"));
             segments(ui, &mut self.mbps, &[(8, "8 Mbps", None), (15, "15", None), (30, "30", None), (60, "60", None), (100, "100", None)], WIDTH);
+            switch(ui, &mut self.adapt, "Usar a resolução da tela de quem conectar");
             switch(ui, &mut self.sound, "Enviar o som deste computador");
             switch(ui, &mut self.control, "Permitir mouse, teclado e controle");
             switch(ui, &mut self.clip, "Copiar e colar texto entre os dois computadores");
@@ -135,11 +143,6 @@ impl App {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(pads::DRIVER));
                     }
                 });
-            }
-            if button(ui, Some(Icon::Screen), "Compartilhar esta tela", Tone::Accent, WIDTH).clicked() {
-                let name = if self.name.trim().is_empty() { "Alguém".into() } else { self.name.trim().to_string() };
-                let o = Options { name, size: self.size, fps: self.fps, max_bits: self.mbps * 1_000_000, sound: self.sound };
-                self.host = Some(Host::start(self.rt.handle(), o, self.control, self.clip, self.screen));
             }
             return;
         };

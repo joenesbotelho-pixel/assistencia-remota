@@ -12,6 +12,8 @@ Ver e controlar outro computador com Windows 10 ou 11 por um link, com atraso ba
 A tela remota abre em tela cheia. Leve o mouse ao alto, no meio, para ver os controles. Pelo teclado: `Ctrl+Alt+Enter` tela cheia, `Ctrl+Alt+M` modo do mouse, `Ctrl+Alt+N` outro monitor, `Ctrl+Alt+Q` sair.
 Quando a pessoa do outro lado mexe o mouse, o ponteiro dela aparece por cima da imagem. No modo automático, o mouse vira "mira" quando um jogo esconde o ponteiro.
 
+Com **Usar a resolução da tela de quem conectar**, o monitor compartilhado muda para a resolução dele mais próxima da tela de quem entrou e volta ao normal no fim, até se o app cair. Só valem as resoluções que o próprio monitor aceita.
+
 O app procura versão nova no GitHub ao abrir e só instala se você clicar. Use a mesma versão nos dois computadores.
 
 ### No Android

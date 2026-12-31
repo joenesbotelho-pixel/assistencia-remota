@@ -62,7 +62,7 @@ fn round_trip() {
     use std::sync::atomic::Ordering::Relaxed;
     use std::time::Duration;
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 30_000_000, sound: false };
+    let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 30_000_000, sound: false, adapt: false };
     let h = host::Host::start(rt.handle(), o, false, false, 0);
     let wait = |what: &str, f: &dyn Fn() -> bool| {
         for _ in 0..400 {
@@ -109,7 +109,7 @@ fn round_trip() {
 fn show_input() {
     std::env::set_var("VER_ENTRADA", "1");
     let rt = tokio::runtime::Runtime::new().unwrap();
-    let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 15_000_000, sound: true };
+    let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 15_000_000, sound: true, adapt: std::env::args().any(|a| a == "ajustar") };
     let h = host::Host::start(rt.handle(), o, false, false, 0);
     let mut told = false;
     loop {
@@ -152,6 +152,12 @@ fn main() -> eframe::Result {
         #[cfg(debug_assertions)]
         Some("laco") => {
             round_trip();
+            return Ok(());
+        }
+        #[cfg(debug_assertions)]
+        Some("tela") => {
+            let a: Vec<String> = std::env::args().skip(2).collect();
+            video::mode::try_out(a[0].parse().unwrap(), a[1].parse().unwrap(), a.len() > 2);
             return Ok(());
         }
         #[cfg(debug_assertions)]
