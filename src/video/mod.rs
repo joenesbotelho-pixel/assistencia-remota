@@ -7,33 +7,14 @@ pub mod decode;
 pub mod encode;
 pub mod measure;
 
+pub use crate::proto::Codec;
 use ffmpeg_sys_next as ff;
-use serde::{Deserialize, Serialize};
 use std::ffi::{c_void, CStr};
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::*;
 use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::*;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
-pub enum Codec {
-    /// Metade dos bits para a mesma imagem; só entra se os dois lados o fazem na placa.
-    Hevc,
-    /// Qualquer computador abre.
-    H264,
-}
-
-impl Codec {
-    pub const ALL: [Codec; 2] = [Codec::Hevc, Codec::H264];
-
-    pub fn name(self) -> &'static str {
-        match self {
-            Codec::H264 => "H.264",
-            Codec::Hevc => "HEVC",
-        }
-    }
-}
 
 /// Leva para outra thread um objeto que só uma thread usa por vez, ou o D3D11 com
 /// proteção de multithread ligada.

@@ -1,16 +1,11 @@
 //! Som do computador: captura o que sai no fone de quem compartilha e toca no de quem assiste.
+use crate::sound::{Buffer, Unpacker, BLOCK};
 use bytes::Bytes;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use opusic_c::{Application, Bitrate, Channels, Decoder, Encoder, SampleRate};
-use std::collections::VecDeque;
+use opusic_c::{Application, Bitrate, Channels, Encoder, SampleRate};
 use std::sync::mpsc::sync_channel;
 use std::sync::{Arc, Mutex};
 
-/// 10 ms a 48 kHz.
-const BLOCK: usize = 480;
-/// Folga contra a variação da rede, e o ponto em que o excesso é jogado fora.
-const START: usize = BLOCK * 3;
-const LIMIT: usize = BLOCK * 8;
 
 struct Resampler {
     step: f64,
@@ -76,22 +71,15 @@ pub fn capture(mut on: impl FnMut(Bytes) + Send + 'static) -> Result<cpal::Strea
     Ok(s)
 }
 
-#[derive(Default)]
-struct Buffer {
-    pcm: VecDeque<[f32; 2]>,
-    playing: bool,
-}
-
 pub struct Player {
     buf: Arc<Mutex<Buffer>>,
-    dec: Decoder,
-    next: Option<u32>,
+    unpack: Unpacker,
 }
 
 impl Player {
     /// Toca até o `Stream` ser solto.
     pub fn open() -> Result<(Player, cpal::Stream), String> {
-        let dec = Decoder::new(Channels::Stereo, SampleRate::Hz48000).map_err(|_| "decodificador de som")?;
+        let unpack = Unpacker::new()?;
         let dev = cpal::default_host().default_output_device().ok_or("sem saída de som")?;
         let cfg = dev.default_output_config().map_err(|e| e.to_string())?.config();
         let (ch, rate) = (cfg.channels.max(1) as usize, cfg.sample_rate);
@@ -103,18 +91,7 @@ impl Player {
                 move |d: &mut [f32], _| {
                     let mut b = shared.lock().unwrap();
                     for f in d.chunks_exact_mut(ch) {
-                        let s = rs
-                            .next(|| {
-                                Some(if b.playing {
-                                    b.pcm.pop_front().unwrap_or_else(|| {
-                                        b.playing = false; // acabou: junta folga de novo antes de voltar
-                                        [0.0; 2]
-                                    })
-                                } else {
-                                    [0.0; 2]
-                                })
-                            })
-                            .unwrap_or_default();
+                        let s = rs.next(|| Some(b.pull())).unwrap_or_default();
                         match f {
                             [one] => *one = (s[0] + s[1]) / 2.0,
                             [l, r, rest @ ..] => {
@@ -130,25 +107,10 @@ impl Player {
             )
             .map_err(|e| e.to_string())?;
         s.play().map_err(|e| e.to_string())?;
-        Ok((Player { buf, dec, next: None }, s))
+        Ok((Player { buf, unpack }, s))
     }
 
     pub fn push(&mut self, packet: &[u8]) {
-        let Some((n, data)) = packet.split_first_chunk::<4>() else { return };
-        let n = u32::from_le_bytes(*n);
-        // Atrasado ou repetido: a vez dele já passou.
-        if self.next.is_some_and(|w| n.wrapping_sub(w) > u32::MAX / 2) {
-            return;
-        }
-        self.next = Some(n.wrapping_add(1));
-        let mut pcm = [0f32; 5760 * 2];
-        let Ok(got) = self.dec.decode_float_to_slice(data, &mut pcm, false) else { return };
-        let mut b = self.buf.lock().unwrap();
-        b.pcm.extend(pcm[..got * 2].chunks_exact(2).map(|s| [s[0], s[1]]));
-        if b.pcm.len() > LIMIT {
-            let extra = b.pcm.len() - START;
-            b.pcm.drain(..extra);
-        }
-        b.playing |= b.pcm.len() >= START;
+        self.unpack.push(packet, &self.buf);
     }
 }

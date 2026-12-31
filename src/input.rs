@@ -58,6 +58,7 @@ impl Input {
                 if down { self.keys.insert((scan, ext)) } else { self.keys.remove(&(scan, ext)) };
                 key(scan, ext, down);
             }
+            ToHost::Text(ref t) => t.chars().take(1000).for_each(type_char),
             ToHost::ReleaseAll => self.release(),
             _ => {}
         }
@@ -116,6 +117,24 @@ fn key(scan: u16, ext: bool, down: bool) {
     }
     let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: scan, dwFlags: f, time: 0, dwExtraInfo: MARK };
     send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+}
+
+/// Letra pronta, sem depender do layout do teclado daqui.
+fn type_char(c: char) {
+    if c == '\n' {
+        key(0x1C, false, true);
+        return key(0x1C, false, false);
+    }
+    if c.is_control() {
+        return;
+    }
+    let mut units = [0; 2];
+    for up in [KEYBD_EVENT_FLAGS(0), KEYEVENTF_KEYUP] {
+        for u in &*c.encode_utf16(&mut units) {
+            let ki = KEYBDINPUT { wVk: VIRTUAL_KEY(0), wScan: *u, dwFlags: KEYEVENTF_UNICODE | up, time: 0, dwExtraInfo: MARK };
+            send(INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki } });
+        }
+    }
 }
 
 #[cfg(test)]

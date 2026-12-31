@@ -2,6 +2,7 @@
 use crate::host::{self, Host, Options};
 use crate::icons::Icon;
 use crate::p2p::Link;
+use crate::pads::{self, Pads};
 use crate::update::{self, State, Updater};
 use crate::theme::{self, button, dim, field, segments, strong, switch, Tone, AMBER, GREEN, RED};
 use crate::video::capture::monitors;
@@ -35,6 +36,8 @@ pub struct App {
     viewer: Option<Viewer>,
     problem: String,
     updater: Updater,
+    /// Se o driver de controle está instalado, e quando isso foi visto.
+    pads: (bool, Instant),
 }
 
 const WIDTH: f32 = 560.0;
@@ -47,6 +50,7 @@ impl App {
         App {
             rt,
             updater,
+            pads: (Pads::open().is_some(), Instant::now()),
             tab: Tab::Share,
             name: std::env::var("USERNAME").unwrap_or_default(),
             admin: crate::is_admin(),
@@ -119,8 +123,19 @@ impl App {
             ui.label(dim("Limite de internet (baixa sozinho se a rede não aguentar)"));
             segments(ui, &mut self.mbps, &[(8, "8 Mbps", None), (15, "15", None), (30, "30", None), (60, "60", None), (100, "100", None)], WIDTH);
             switch(ui, &mut self.sound, "Enviar o som deste computador");
-            switch(ui, &mut self.control, "Permitir mouse e teclado");
+            switch(ui, &mut self.control, "Permitir mouse, teclado e controle");
             switch(ui, &mut self.clip, "Copiar e colar texto entre os dois computadores");
+            if self.control && !self.pads.0 {
+                if self.pads.1.elapsed() > Duration::from_secs(5) {
+                    self.pads = (Pads::open().is_some(), Instant::now());
+                }
+                ui.horizontal(|ui| {
+                    ui.label(dim("Para jogar com controle, falta o driver ViGEmBus.").size(13.0));
+                    if ui.link(dim("Baixar da página oficial").size(13.0).underline()).clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(pads::DRIVER));
+                    }
+                });
+            }
             if button(ui, Some(Icon::Screen), "Compartilhar esta tela", Tone::Accent, WIDTH).clicked() {
                 let name = if self.name.trim().is_empty() { "Alguém".into() } else { self.name.trim().to_string() };
                 let o = Options { name, size: self.size, fps: self.fps, max_bits: self.mbps * 1_000_000, sound: self.sound };
@@ -143,7 +158,7 @@ impl App {
                 theme::sheet().inner_margin(Margin::same(18)).show(ui, |ui| {
                     ui.set_width(WIDTH - 36.0);
                     ui.label(strong(format!("{who} quer entrar neste computador"), 18.0));
-                    let can = if sh.control.load(Relaxed) { "Vai ver sua tela e usar seu mouse e teclado." } else { "Vai só ver sua tela." };
+                    let can = if sh.control.load(Relaxed) { "Vai ver sua tela e usar seu mouse, teclado e controle de jogo." } else { "Vai só ver sua tela." };
                     ui.label(dim(format!("{can} Aceite apenas se você conhece a pessoa e combinou isso com ela.")));
                     ui.horizontal(|ui| {
                         if button(ui, Some(Icon::Check), "Aceitar", Tone::Go, 0.0).clicked() {
@@ -178,7 +193,7 @@ impl App {
             ui.label(dim("O link vale até você parar de compartilhar."));
         }
         let mut control = sh.control.load(Relaxed);
-        if switch(ui, &mut control, "Permitir mouse e teclado").changed() {
+        if switch(ui, &mut control, "Permitir mouse, teclado e controle").changed() {
             sh.control.store(control, Relaxed);
             self.control = control;
         }

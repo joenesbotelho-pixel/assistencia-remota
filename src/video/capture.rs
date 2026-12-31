@@ -1,5 +1,6 @@
 //! Captura do monitor pela DXGI Desktop Duplication: o Windows entrega o quadro já
 //! composto, como textura, assim que ele muda. Pega também jogos em tela cheia.
+pub use crate::proto::Pointer;
 use super::Gpu;
 use std::time::Duration;
 use windows::core::{Interface, Result};
@@ -31,15 +32,6 @@ pub fn monitors() -> Vec<Monitor> {
         }
     }
     all
-}
-
-/// Desenho do ponteiro, em BGRA. Vai separado do vídeo para o ponteiro andar sem atraso.
-#[derive(Clone, PartialEq, Debug)]
-pub struct Pointer {
-    pub w: u32,
-    pub h: u32,
-    pub hot: (i32, i32),
-    pub bgra: Vec<u8>,
 }
 
 pub struct Capture {

@@ -2,10 +2,53 @@
 //!
 //! Controle, nos dois sentidos: u32 tamanho, u8 tipo (0 = JSON, 1 = ponteiro) e dados.
 //! O vídeo e o som vão em datagramas; veja `tunnel.rs`.
-use crate::video::capture::Pointer;
-use crate::video::Codec;
 use iroh::endpoint::{RecvStream, SendStream};
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Serialize, Deserialize)]
+pub enum Codec {
+    /// Metade dos bits para a mesma imagem; só entra se os dois lados o fazem na placa.
+    Hevc,
+    /// Qualquer aparelho abre.
+    H264,
+}
+
+impl Codec {
+    pub const ALL: [Codec; 2] = [Codec::Hevc, Codec::H264];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Codec::H264 => "H.264",
+            Codec::Hevc => "HEVC",
+        }
+    }
+}
+
+/// Desenho do ponteiro, em BGRA. Vai separado do vídeo para o ponteiro andar sem atraso.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pointer {
+    pub w: u32,
+    pub h: u32,
+    pub hot: (i32, i32),
+    pub bgra: Vec<u8>,
+}
+
+/// Quantos controles de jogo ao mesmo tempo: o limite do XInput.
+pub const PADS: u8 = 4;
+
+/// Tudo o que está apertado em um controle de jogo, na forma do Xbox (XInput).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Default)]
+pub struct Pad {
+    pub id: u8,
+    pub buttons: u16,
+    pub lt: u8,
+    pub rt: u8,
+    /// Para cima e para a direita são positivos.
+    pub lx: i16,
+    pub ly: i16,
+    pub rx: i16,
+    pub ry: i16,
+}
 
 /// De quem assiste para quem compartilha.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -21,6 +64,11 @@ pub enum ToHost {
     Wheel(i32, i32),
     /// Código físico da tecla, se é estendida e se está apertada.
     Key(u16, bool, bool),
+    /// Texto digitado em um teclado de celular, que não tem código de tecla.
+    Text(String),
+    Pad(Pad),
+    /// O controle deste número foi desligado.
+    PadGone(u8),
     ReleaseAll,
     /// Chegou inteiro o quadro deste número.
     Got(u32),
@@ -39,8 +87,11 @@ pub enum ToHost {
 /// De quem compartilha para quem assiste.
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum ToViewer {
-    Welcome { name: String },
+    /// `pads`: aceita controle de jogo? Versões antigas não dizem nada.
+    Welcome { name: String, #[serde(default)] pads: Option<bool> },
     Refused(String),
+    /// Vibração do controle: número, motor forte e motor fraco.
+    Rumble(u8, u8, u8),
     /// O ponteiro some quando um jogo assume o mouse.
     PointerVisible(bool),
     /// Quem está no outro PC mexeu o mouse: onde ele está, de 0 a 1.
@@ -106,20 +157,27 @@ pub enum Control<T> {
     Pointer(Pointer),
 }
 
-/// `None` quando a ligação acaba ou o outro lado manda algo inválido.
+/// `None` quando a ligação acaba ou o outro lado manda algo inválido. Um aviso que esta
+/// versão não conhece é pulado.
 pub async fn read_control<T: for<'a> Deserialize<'a>>(r: &mut RecvStream) -> Option<Control<T>> {
-    let mut head = [0; 5];
-    r.read_exact(&mut head).await.ok()?;
-    let n = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
-    if n > MAX_CONTROL {
-        return None;
-    }
-    let mut b = vec![0; n];
-    r.read_exact(&mut b).await.ok()?;
-    match head[4] {
-        0 => serde_json::from_slice(&b).ok().map(Control::Msg),
-        1 => parse_pointer(&b).map(Control::Pointer),
-        _ => None,
+    loop {
+        let mut head = [0; 5];
+        r.read_exact(&mut head).await.ok()?;
+        let n = u32::from_le_bytes(head[..4].try_into().unwrap()) as usize;
+        if n > MAX_CONTROL {
+            return None;
+        }
+        let mut b = vec![0; n];
+        r.read_exact(&mut b).await.ok()?;
+        match head[4] {
+            0 => {
+                if let Ok(m) = serde_json::from_slice(&b) {
+                    return Some(Control::Msg(m));
+                }
+            }
+            1 => return parse_pointer(&b).map(Control::Pointer),
+            _ => {}
+        }
     }
 }
 

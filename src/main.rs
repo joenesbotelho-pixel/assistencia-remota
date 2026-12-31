@@ -6,15 +6,14 @@ mod flow;
 mod host;
 mod icons;
 mod input;
-mod p2p;
-mod proto;
+mod pads;
 mod theme;
-mod tunnel;
 mod ui;
 mod update;
 mod video;
 mod viewer;
 
+use assistencia_core::{client, p2p, proto, sound, tunnel};
 use eframe::egui;
 use windows::core::{w, HSTRING};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
@@ -105,6 +104,29 @@ fn round_trip() {
     println!("fim: {:?} / {:?}", v.shared.phase.lock().unwrap(), h.shared.phase.lock().unwrap());
 }
 
+/// Compartilha, aceita sozinho e só escreve o que chega, sem obedecer: para testar o celular.
+#[cfg(debug_assertions)]
+fn show_input() {
+    std::env::set_var("VER_ENTRADA", "1");
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let o = host::Options { name: "Teste".into(), size: (8192, 8192), fps: 60, max_bits: 15_000_000, sound: true };
+    let h = host::Host::start(rt.handle(), o, false, false, 0);
+    let mut told = false;
+    loop {
+        if let Some(l) = h.shared.link.lock().unwrap().as_ref().filter(|_| !told) {
+            println!("{l}");
+            told = true;
+        }
+        h.shared.answer(true);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let info = h.shared.info.lock().unwrap().clone();
+        if !info.is_empty() {
+            println!("envia: {info}");
+            std::thread::sleep(std::time::Duration::from_millis(800));
+        }
+    }
+}
+
 #[cfg(debug_assertions)]
 fn press_f15() {
     use windows::Win32::UI::Input::KeyboardAndMouse::*;
@@ -130,6 +152,11 @@ fn main() -> eframe::Result {
         #[cfg(debug_assertions)]
         Some("laco") => {
             round_trip();
+            return Ok(());
+        }
+        #[cfg(debug_assertions)]
+        Some("anfitriao") => {
+            show_input();
             return Ok(());
         }
         #[cfg(debug_assertions)]

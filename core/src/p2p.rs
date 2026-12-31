@@ -128,7 +128,8 @@ impl Resolver for Dns {
 }
 
 async fn endpoint(pace: Pace) -> Result<Endpoint, String> {
-    let quic = QuicTransportConfig::builder().congestion_controller_factory(Arc::new(pace)).datagram_send_buffer_size(8 << 20).datagram_receive_buffer_size(Some(8 << 20)).build();
+    // Se o outro lado some sem avisar, a vaga fica livre logo.
+    let quic = QuicTransportConfig::builder().congestion_controller_factory(Arc::new(pace)).datagram_send_buffer_size(8 << 20).datagram_receive_buffer_size(Some(8 << 20)).keep_alive_interval(Duration::from_secs(2)).max_idle_timeout(Duration::from_secs(10).try_into().ok()).build();
     Endpoint::builder(presets::N0)
         .alpns(vec![ALPN.to_vec()])
         .address_lookup(DhtAddressLookup::builder())

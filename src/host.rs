@@ -1,6 +1,7 @@
 //! Lado de quem compartilha: espera a conexão, pede licença, envia tela e som e aplica o controle.
 use crate::flow::Flow;
 use crate::input::Input;
+use crate::pads::Pads;
 use crate::p2p::{self, Link};
 use crate::proto::{self, Control, Format, ToHost, ToViewer};
 use crate::tunnel::{Frame, Pace, Packer, SOUND};
@@ -191,8 +192,9 @@ struct Session {
 }
 
 async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStream, mut rx: RecvStream, (accepts, screen): (Vec<Codec>, (u32, u32)), pace: Pace) {
+    let pads = Pads::open();
     let (out, mut queue) = mpsc::unbounded_channel::<Vec<u8>>();
-    let _ = out.send(proto::json(&ToViewer::Welcome { name: o.name.clone() }));
+    let _ = out.send(proto::json(&ToViewer::Welcome { name: o.name.clone(), pads: Some(pads.is_some()) }));
     let writer = tokio::spawn(async move {
         while let Some(m) = queue.recv().await {
             if proto::write(&mut tx, &m).await.is_none() {
@@ -224,6 +226,15 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
         let mut i = Input::new(place, moved);
         events.iter().for_each(|e| i.apply(&e));
     });
+    // Ligar um controle demora: em thread própria, para o mouse não esperar.
+    let (to_pads, events) = std::sync::mpsc::channel::<ToHost>();
+    if let Some(mut p) = pads {
+        let c = s.out.clone();
+        std::thread::spawn(move || {
+            let buzz = Arc::new(move |id, big, small| drop(c.send(proto::json(&ToViewer::Rumble(id, big, small)))));
+            events.iter().for_each(|e| p.apply(&e, &buzz));
+        });
+    }
     let sound = o.sound;
     let (v, a) = (s.clone(), conn.clone());
     std::thread::spawn(move || video(&v, &o, &accepts, screen));
@@ -275,16 +286,22 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
             ToHost::Slow => s.slow.store(true, Relaxed),
             ToHost::Hello { .. } => {}
             m => {
+                #[cfg(debug_assertions)]
+                if std::env::var_os("VER_ENTRADA").is_some() {
+                    println!("chegou: {m:?}");
+                }
                 if matches!(m, ToHost::Key(..)) {
                     sh.keys.fetch_add(1, Relaxed);
                 }
                 let now_allowed = sh.control.load(Relaxed);
                 if allowed && !now_allowed {
                     let _ = keys.send(ToHost::ReleaseAll);
+                    let _ = to_pads.send(ToHost::ReleaseAll);
                 }
                 allowed = now_allowed;
                 if allowed {
-                    let _ = keys.send(m);
+                    let to = if matches!(m, ToHost::Pad(_) | ToHost::PadGone(_)) { &to_pads } else { &keys };
+                    let _ = to.send(m);
                 }
             }
         }

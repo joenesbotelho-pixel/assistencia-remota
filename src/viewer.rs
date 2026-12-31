@@ -5,13 +5,15 @@ use crate::audio::Player;
 use crate::bar::{Action, Bar, Button};
 use crate::clip::Clip;
 use crate::p2p::{self, Link};
-use crate::proto::{self, Control, Format, ToHost, ToViewer};
-use crate::tunnel::{Assembler, Event, Frame, SOUND, VIDEO};
+use crate::client::{self, In, Me};
+use crate::proto::{self, Format, ToHost, ToViewer};
+use crate::tunnel::Frame;
 use crate::video::capture::Pointer;
 use crate::video::convert::Convert;
 use crate::video::decode::{accepts, Decoder};
 use crate::video::{fail, Codec, Free, Gpu};
-use iroh::endpoint::{Connection, ConnectionError};
+use bytes::Bytes;
+use iroh::endpoint::Connection;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering::Relaxed};
@@ -19,7 +21,7 @@ use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender};
+use tokio::sync::mpsc::UnboundedSender;
 use tokio::task::JoinHandle;
 use windows::core::{w, Interface, Result, BOOL, HSTRING};
 use windows::Win32::Foundation::*;
@@ -87,6 +89,8 @@ struct Link2 {
     out: UnboundedSender<ToHost>,
     conn: Connection,
     window: AtomicIsize,
+    /// Controles de jogo só valem com esta janela em foco.
+    focused: AtomicBool,
     /// O jogo do outro lado tomou o mouse.
     grabbed: AtomicBool,
     pointer: Mutex<Option<Pointer>>,
@@ -113,146 +117,72 @@ impl Link2 {
     }
 }
 
-const GONE: &str = "A conexão caiu.";
-
 async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link, name: String) -> std::result::Result<String, String> {
     // A placa é testada antes: diz ao outro lado o que este PC consegue abrir.
-    let codecs: Vec<Codec> = tokio::task::spawn_blocking(|| Gpu::new(None).map(|g| accepts(&g))).await.ok().and_then(|r| r.ok()).ok_or("A placa de vídeo deste computador não tem suporte a DirectX 11.")?;
-    let (ep, conn) = p2p::join(link.pc).await?;
-    *slot.lock().unwrap() = Some(conn.clone());
-    let (mut tx, mut rx) = conn.open_bi().await.map_err(|_| GONE)?;
+    let accepts: Vec<Codec> = tokio::task::spawn_blocking(|| Gpu::new(None).map(|g| accepts(&g))).await.ok().and_then(|r| r.ok()).ok_or("A placa de vídeo deste computador não tem suporte a DirectX 11.")?;
     // A maior tela daqui: a janela pode ir para qualquer uma.
     let screen = crate::video::capture::monitors().iter().map(|m| ((m.rect.right - m.rect.left) as u32, (m.rect.bottom - m.rect.top) as u32)).max_by_key(|s| s.0 * s.1).unwrap_or_default();
-    proto::write(&mut tx, &proto::json(&ToHost::Hello { senha: link.senha, name, accepts: codecs, screen })).await.ok_or(GONE)?;
-    *sh.phase.lock().unwrap() = Phase::Asking;
-    let who = match proto::read_control::<ToViewer>(&mut rx).await {
-        Some(Control::Msg(ToViewer::Welcome { name })) => name,
-        Some(Control::Msg(ToViewer::Refused(why))) => return Err(why),
-        _ => return Err(GONE.into()),
-    };
-    *sh.phase.lock().unwrap() = Phase::Watching(who.clone());
+    let s = client::connect(link, Me { name, accepts, screen }, slot, || *sh.phase.lock().unwrap() = Phase::Asking).await?;
+    *sh.phase.lock().unwrap() = Phase::Watching(s.who.clone());
 
-    let (out, queue) = unbounded_channel();
     let l = Arc::new(Link2 {
-        out,
-        conn: conn.clone(),
+        out: s.out.clone(),
+        conn: s.conn.clone(),
         window: AtomicIsize::new(0),
+        focused: AtomicBool::new(false),
         grabbed: AtomicBool::new(false),
         pointer: Mutex::default(),
         theirs: Mutex::default(),
         picture: Mutex::new((16, 9)),
         remote: Mutex::default(),
         clip: AtomicBool::new(true),
-        title: Mutex::new(who.clone()),
+        title: Mutex::new(s.who.clone()),
     });
-    let writer = tokio::spawn(write_all(tx, queue));
     let (screen, frames) = channel();
-    let (l2, sh2, who2, s2) = (l.clone(), sh.clone(), who, screen.clone());
+    let (l2, sh2, who, s2) = (l.clone(), sh.clone(), s.who.clone(), screen.clone());
     std::thread::spawn(move || {
-        if let Err(e) = window(&l2, &sh2, &who2, s2, frames) {
+        if let Err(e) = window(&l2, &sh2, &who, s2, frames) {
             eprintln!("janela: {}", e.message());
         }
         l2.conn.close(0u32.into(), b"");
     });
-    let sound = sound_thread(conn.clone());
+    if s.pads == Some(true) {
+        let l = l.clone();
+        std::thread::spawn(move || crate::pads::read(&l.out, || l.conn.close_reason().is_none(), || l.focused.load(Relaxed)));
+    }
+    let sound = sound_thread(s.conn.clone());
     let l4 = l.clone();
     let clip = Clip::watch(move |t| {
         if l4.clip.load(Relaxed) {
             let _ = l4.out.send(ToHost::Clip(t));
         }
     });
-    let l3 = l.clone();
-    let control = tokio::spawn(async move {
-        while let Some(m) = proto::read_control::<ToViewer>(&mut rx).await {
-            match m {
-                Control::Msg(ToViewer::PointerVisible(v)) => {
-                    l3.grabbed.store(!v, Relaxed);
-                    l3.post(WM_MODE);
-                }
-                Control::Msg(ToViewer::PointerAt(x, y)) if x.is_finite() && y.is_finite() => {
-                    *l3.theirs.lock().unwrap() = Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
-                    l3.post(WM_THEIRS);
-                }
-                Control::Msg(ToViewer::Clip(t)) if l3.clip.load(Relaxed) => clip.set(t),
-                Control::Pointer(p) => {
-                    *l3.pointer.lock().unwrap() = Some(p);
-                    l3.post(WM_POINTER_SHAPE);
-                }
-                _ => {}
+    let why = s
+        .run(|m| match m {
+            In::Frame(f, at) => drop(screen.send(ToScreen::Frame(f, at))),
+            In::Sound(b) => drop(sound.send(b)),
+            In::Pointer(p) => {
+                *l.pointer.lock().unwrap() = Some(p);
+                l.post(WM_POINTER_SHAPE);
             }
-        }
-    });
-    let why = receive(&conn, &l, &screen, &sound).await;
-    control.abort();
-    writer.abort();
+            In::Msg(ToViewer::PointerVisible(v)) => {
+                l.grabbed.store(!v, Relaxed);
+                l.post(WM_MODE);
+            }
+            In::Msg(ToViewer::PointerAt(x, y)) if x.is_finite() && y.is_finite() => {
+                *l.theirs.lock().unwrap() = Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+                l.post(WM_THEIRS);
+            }
+            In::Msg(ToViewer::Clip(t)) if l.clip.load(Relaxed) => clip.set(t),
+            In::Msg(_) => {}
+        })
+        .await;
     l.post(WM_CLOSE);
-    ep.close().await;
-    Ok(match why {
-        ConnectionError::ApplicationClosed(c) if !c.reason.is_empty() => String::from_utf8_lossy(&c.reason).into_owned(),
-        ConnectionError::LocallyClosed => "Você encerrou a sessão.".into(),
-        _ => GONE.into(),
-    })
+    Ok(why)
 }
 
-async fn receive(conn: &Connection, l: &Link2, screen: &Sender<ToScreen>, sound: &Sender<Vec<u8>>) -> ConnectionError {
-    let mut a = Assembler::default();
-    let mut tick = tokio::time::interval(Duration::from_millis(4));
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    let mut second = Instant::now();
-    loop {
-        tokio::select! {
-            d = conn.read_datagram() => match d {
-                Ok(b) if b.first() == Some(&VIDEO) => a.push(b, Instant::now()),
-                Ok(b) => {
-                    if b.first() == Some(&SOUND) {
-                        let _ = sound.send(b[1..].to_vec());
-                    }
-                    continue;
-                }
-                Err(e) => return e,
-            },
-            _ = tick.tick() => {}
-        }
-        let now = Instant::now();
-        for e in a.poll(p2p::path(conn).0, now) {
-            let _ = match e {
-                // Confirmado só depois de decodificar: um PC lento também conta como fila.
-                Event::Ready(f) => {
-                    let _ = screen.send(ToScreen::Frame(f, now));
-                    Ok(())
-                }
-                Event::Ask(n, which) => l.out.send(ToHost::Ask(n, which)),
-                Event::NeedKey => l.out.send(ToHost::NeedKey),
-            };
-        }
-        if second.elapsed() > Duration::from_secs(1) {
-            second = now;
-            let _ = l.out.send(ToHost::Loss(a.loss()));
-        }
-    }
-}
-
-/// Junta os movimentos que se acumularam: um mouse de 1000 Hz não pode formar fila.
-async fn write_all(mut tx: iroh::endpoint::SendStream, mut rx: UnboundedReceiver<ToHost>) {
-    let mut batch = vec![];
-    while rx.recv_many(&mut batch, 256).await > 0 {
-        let mut merged: Vec<ToHost> = vec![];
-        for m in batch.drain(..) {
-            match (merged.last_mut(), &m) {
-                (Some(ToHost::Move(x, y)), ToHost::Move(a, b)) => (*x, *y) = (*a, *b),
-                (Some(ToHost::Slide(x, y)), ToHost::Slide(a, b)) => (*x, *y) = (*x + a, *y + b),
-                _ => merged.push(m),
-            }
-        }
-        let bytes: Vec<u8> = merged.iter().flat_map(proto::json).collect();
-        if proto::write(&mut tx, &bytes).await.is_none() {
-            return;
-        }
-    }
-}
-
-fn sound_thread(conn: Connection) -> Sender<Vec<u8>> {
-    let (tx, rx) = channel::<Vec<u8>>();
+fn sound_thread(conn: Connection) -> Sender<Bytes> {
+    let (tx, rx) = channel::<Bytes>();
     std::thread::spawn(move || {
         // O aparelho só é aberto se chegar som.
         let Ok(first) = rx.recv() else { return };
@@ -929,10 +859,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_DESTROY => PostQuitMessage(0),
         WM_SETFOCUS => {
             w.focused.set(true);
+            w.l.focused.store(true, Relaxed);
             w.update(h);
         }
         WM_KILLFOCUS => {
             w.focused.set(false);
+            w.l.focused.store(false, Relaxed);
             w.down.borrow_mut().clear();
             w.buttons.set(0);
             w.send(ToHost::ReleaseAll);
