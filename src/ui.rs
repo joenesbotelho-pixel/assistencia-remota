@@ -2,6 +2,7 @@
 use crate::host::{self, Host, Options};
 use crate::icons::Icon;
 use crate::p2p::Link;
+use crate::update::{self, State, Updater};
 use crate::theme::{self, button, dim, field, segments, strong, switch, Tone, AMBER, GREEN, RED};
 use crate::video::capture::monitors;
 use crate::viewer::{self, Viewer};
@@ -33,6 +34,7 @@ pub struct App {
     link: String,
     viewer: Option<Viewer>,
     problem: String,
+    updater: Updater,
 }
 
 const WIDTH: f32 = 560.0;
@@ -40,8 +42,11 @@ const WIDTH: f32 = 560.0;
 impl App {
     pub fn new(cc: &eframe::CreationContext) -> App {
         theme::install(&cc.egui_ctx);
+        let (rt, updater) = (tokio::runtime::Runtime::new().expect("threads de rede"), Updater::default());
+        updater.check(rt.handle(), true);
         App {
-            rt: tokio::runtime::Runtime::new().expect("threads de rede"),
+            rt,
+            updater,
             tab: Tab::Share,
             name: std::env::var("USERNAME").unwrap_or_default(),
             admin: crate::is_admin(),
@@ -58,6 +63,44 @@ impl App {
             link: String::new(),
             viewer: None,
             problem: String::new(),
+        }
+    }
+
+    /// Versão atual e, se houver, a nova.
+    fn update(&mut self, ui: &mut Ui) {
+        // Atualizar fecha o app: no meio de uma sessão, só avisa.
+        let busy = self.host.is_some() || self.viewer.is_some();
+        match self.updater.state() {
+            State::Available(n) => {
+                ui.label(strong(format!("Saiu a versão {}. Você tem a {}.", n.version, update::VERSION), 15.0).color(AMBER));
+                ui.label(dim("Atualize os dois computadores, para ficarem com a mesma versão."));
+                if button(ui, Some(Icon::Check), "Atualizar agora", Tone::Go, WIDTH).clicked() {
+                    self.updater.download(self.rt.handle(), n);
+                }
+            }
+            State::Downloading(p) => drop(ui.label(dim(format!("Baixando a versão nova… {:.0}%", p * 100.0)))),
+            State::Ready(_) if busy => drop(ui.label(dim("Versão nova baixada. Ela será instalada quando você encerrar a sessão."))),
+            State::Ready(file) => {
+                ui.label(dim("Instalando. O app reabre em seguida."));
+                match update::install(&file) {
+                    Ok(()) => ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(e) => self.updater.fail(e),
+                }
+            }
+            s => {
+                ui.horizontal(|ui| {
+                    let text = match &s {
+                        State::Checking => "procurando atualização…",
+                        State::UpToDate => "é a mais nova",
+                        State::Failed(e) => e,
+                        _ => "",
+                    };
+                    ui.label(dim(format!("Versão {}  {text}", update::VERSION)).size(13.0));
+                    if s != State::Checking && ui.link(dim("Procurar atualização").size(13.0).underline()).clicked() {
+                        self.updater.check(self.rt.handle(), false);
+                    }
+                });
+            }
         }
     }
 
@@ -224,11 +267,13 @@ impl eframe::App for App {
                             Tab::Share => self.share(ui),
                             Tab::Watch => self.watch(ui),
                         }
+                        ui.add_space(6.0);
+                        self.update(ui);
                     });
                 });
             });
         });
-        if self.host.is_some() || self.viewer.is_some() || self.copied.is_some() {
+        if self.host.is_some() || self.viewer.is_some() || self.copied.is_some() || matches!(self.updater.state(), State::Checking | State::Downloading(_) | State::Ready(_)) {
             ui.ctx().request_repaint_after(Duration::from_millis(250));
         }
     }

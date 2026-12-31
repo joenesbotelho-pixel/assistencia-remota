@@ -4,9 +4,13 @@ Unicode true
 !include FileFunc.nsh
 !include WinVer.nsh
 !include x64.nsh
+!include Sections.nsh
 !define NOME "Assistência Remota"
 !define EXE "AssistenciaRemota.exe"
 !define CHAVE "Software\Microsoft\Windows\CurrentVersion\Uninstall\AssistenciaRemota"
+
+Var Atualizar
+Var Espera
 
 Name "${NOME}"
 OutFile "${SAIDA}"
@@ -37,7 +41,7 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
 !insertmacro MUI_LANGUAGE "PortugueseBR"
 
 ; O Windows não deixa abrir para escrita um programa em uso.
-!macro FECHADO
+!macro FECHADO ID
   ${Do}
     ${IfNot} ${FileExists} "$INSTDIR\${EXE}"
       ${ExitDo}
@@ -48,23 +52,23 @@ VIAddVersionKey "LegalCopyright" "GPL-3.0"
       FileClose $0
       ${ExitDo}
     ${EndIf}
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "A ${NOME} está aberta. Feche-a e tente de novo." /SD IDCANCEL IDRETRY +3
+    ; Numa atualização, o app acabou de receber a ordem de fechar.
+    ${If} $Atualizar == 1
+    ${AndIf} $Espera < 30
+      IntOp $Espera $Espera + 1
+      Sleep 500
+      ${Continue}
+    ${EndIf}
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "A ${NOME} está aberta. Feche-a e tente de novo." /SD IDCANCEL IDRETRY repete${ID}
     SetErrorLevel 2
     Quit
+    repete${ID}:
   ${Loop}
 !macroend
 
-Function .onInit
-  ${IfNot} ${RunningX64}
-  ${OrIfNot} ${AtLeastWin10}
-    MessageBox MB_ICONSTOP "A ${NOME} precisa do Windows 10 ou 11 de 64 bits." /SD IDOK
-    Abort
-  ${EndIf}
-FunctionEnd
-
 Section "${NOME}" principal
   SectionIn RO
-  !insertmacro FECHADO
+  !insertmacro FECHADO instala
   SetOutPath "$INSTDIR"
   File /r "target\pacote\*"
   WriteUninstaller "$INSTDIR\Desinstalar.exe"
@@ -82,12 +86,38 @@ Section "${NOME}" principal
   WriteRegDWORD HKCU "${CHAVE}" "EstimatedSize" $0
 SectionEnd
 
-Section "Atalho na área de trabalho"
+Section "Atalho na área de trabalho" area
   CreateShortcut "$DESKTOP\${NOME}.lnk" "$INSTDIR\${EXE}"
 SectionEnd
 
+Function .onInit
+  ${IfNot} ${RunningX64}
+  ${OrIfNot} ${AtLeastWin10}
+    MessageBox MB_ICONSTOP "A ${NOME} precisa do Windows 10 ou 11 de 64 bits." /SD IDOK
+    Abort
+  ${EndIf}
+  StrCpy $Espera 0
+  ${GetParameters} $0
+  ClearErrors
+  ${GetOptions} $0 "/ATUALIZAR" $1
+  ${IfNot} ${Errors}
+    StrCpy $Atualizar 1
+    ; Quem apagou o atalho não o quer de volta.
+    ${IfNot} ${FileExists} "$DESKTOP\${NOME}.lnk"
+      !insertmacro UnselectSection ${area}
+    ${EndIf}
+  ${EndIf}
+FunctionEnd
+
+Function .onInstSuccess
+  ${If} $Atualizar == 1
+    Exec '"$INSTDIR\${EXE}"'
+  ${EndIf}
+FunctionEnd
+
 Section "Uninstall"
-  !insertmacro FECHADO
+  StrCpy $Atualizar 0
+  !insertmacro FECHADO remove
   RMDir /r "$INSTDIR\licencas"
   Delete "$INSTDIR\${EXE}"
   Delete "$INSTDIR\avcodec-*.dll"

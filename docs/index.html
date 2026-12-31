@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Assistência Remota: veja e controle outro PC por um link</title>
+<meta name="description" content="Veja e controle outro computador com Windows por um link, em resolução original e com atraso baixo. Gratuito e de código aberto.">
+<meta property="og:title" content="Assistência Remota">
+<meta property="og:description" content="Veja e controle outro computador com Windows por um link, com atraso baixo.">
+<meta property="og:image" content="https://joenesbotelho-pixel.github.io/assistencia-remota/img/capa.png">
+<meta property="og:type" content="website">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="theme-color" content="#091214">
+<link rel="icon" href="favicon.ico">
+<style>
+@font-face{font-family:Figtree;font-weight:500;src:url(fontes/Figtree-Medium.ttf);font-display:swap}
+@font-face{font-family:Figtree;font-weight:600;src:url(fontes/Figtree-SemiBold.ttf);font-display:swap}
+@font-face{font-family:Figtree;font-weight:700;src:url(fontes/Figtree-Bold.ttf);font-display:swap}
+:root{color-scheme:dark;--base:#091214;--surface:#111f22;--card:#192c30;--lift:#243d42;--text:#eef4f0;--dim:#a3bab6;--ink:#141816;--amber:#ffc062;--ember:#f09234;--sky:#8fd6db}
+*{box-sizing:border-box;min-width:0;margin:0}
+html{scroll-behavior:smooth;scroll-padding-top:24px}
+body{background:var(--base);color:var(--text);font:500 17px/1.6 Figtree,system-ui,sans-serif;overflow-x:clip}
+img,svg{display:block;max-width:100%}
+img{height:auto}
+a{color:inherit;text-underline-offset:3px}
+h1,h2,h3{line-height:1.08;letter-spacing:-.015em;text-wrap:balance}
+h1{font-size:clamp(34px,5.2vw,60px)}
+h2{font-size:clamp(28px,3.6vw,44px)}
+h3{font-size:21px;line-height:1.25}
+p{max-width:64ch;text-wrap:pretty}
+:focus-visible{outline:3px solid var(--sky);outline-offset:3px;border-radius:8px}
+.wrap{width:min(1200px,100% - 40px);margin-inline:auto}
+section{padding-block:clamp(64px,9vw,120px)}
+
+nav{display:flex;align-items:center;gap:8px 28px;padding-block:20px;flex-wrap:wrap}
+nav a{display:flex;align-items:center;min-height:44px;text-decoration:none;font-weight:600;color:var(--dim)}
+nav a:hover{color:var(--text)}
+nav .logo{gap:12px;color:var(--text);font-size:22px;font-weight:700;margin-right:auto}
+.btn{display:inline-flex;align-items:center;gap:14px;min-height:60px;padding:10px 24px;border-radius:18px;text-decoration:none;font-weight:700;line-height:1.2;background:linear-gradient(var(--amber),var(--ember));color:var(--ink)}
+.btn small{display:block;font-weight:600;font-size:14px;opacity:.8}
+.btn svg{flex:none;width:26px;height:26px;fill:currentColor}
+.btn.plain{background:var(--lift);color:var(--text)}
+.btn:hover{filter:brightness(1.08)}
+
+.hero{background:linear-gradient(#214045,#0f1d20 78%,var(--base));padding-bottom:clamp(40px,6vw,80px);overflow:clip}
+.hero .grid{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);gap:clamp(28px,4vw,56px);align-items:center;padding-top:clamp(20px,4vw,56px)}
+.say{display:grid;gap:22px;justify-items:start}
+.say p{font-size:19px;color:#c4d5d1}
+.duo{width:100%;height:auto}
+
+.light{background:#dcebe8;color:#10201f}
+.light p{color:#34504d}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:clamp(24px,4vw,56px);margin-top:44px;padding:0;list-style:none}
+.steps b{display:grid;place-items:center;width:46px;height:46px;border-radius:15px;background:#17353a;color:var(--amber);font-size:21px;margin-bottom:16px}
+.steps h3{margin-bottom:8px}
+
+.feat{display:grid;grid-template-columns:minmax(0,7fr) minmax(0,5fr);gap:clamp(32px,6vw,88px);align-items:center}
+.feat+.feat{margin-top:clamp(72px,10vw,130px)}
+.feat.inv{grid-template-columns:minmax(0,5fr) minmax(0,7fr)}
+.feat.inv .txt{order:2}
+.feat h2{margin-bottom:18px}
+.feat p{color:var(--dim)}
+.feat p+p{margin-top:14px}
+.feat ul{margin-top:20px;padding:0;list-style:none;display:grid;gap:10px}
+.feat li{padding-left:26px;position:relative}
+.feat li::before{content:"";position:absolute;left:2px;top:.45em;width:5px;height:.8em;border-radius:3px;background:var(--amber);box-shadow:8px 0 0 -1px var(--ember)}
+.win{border-radius:16px;border:1px solid #2d4a50;box-shadow:0 30px 80px #0009;width:100%;max-width:440px;margin-inline:auto}
+
+.know{background:var(--surface)}
+.know dl{display:grid;grid-template-columns:repeat(2,1fr);gap:28px clamp(32px,5vw,72px);margin-top:44px}
+.know dt{font-weight:700;font-size:19px;margin-bottom:4px}
+.know dd{color:var(--dim);max-width:60ch}
+
+.get{background:linear-gradient(160deg,var(--amber),var(--ember));color:var(--ink)}
+.get .grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(28px,5vw,72px);align-items:center}
+.get h2{margin-bottom:16px}
+.get .btn{background:var(--ink);color:var(--text);margin-top:24px}
+.get .more{margin-top:12px;font-weight:600}
+.get .more a{display:inline-block;padding-block:10px}
+.get aside{background:var(--ink);color:var(--text);border-radius:28px;padding:clamp(24px,3.4vw,40px)}
+.get aside p{color:var(--dim);margin-top:10px}
+
+.code{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:clamp(32px,5vw,72px)}
+.code p,.code dd{color:var(--dim)}
+.code p{margin-block:16px 26px}
+.code dl{display:grid;gap:22px}
+.code dt{font-weight:700;font-size:19px}
+footer{padding-block:32px 48px;color:var(--dim);font-size:15px;border-top:1px solid var(--card)}
+footer .wrap{display:flex;flex-wrap:wrap;gap:8px 28px;align-items:center}
+footer a{padding-block:10px}
+
+@media(prefers-reduced-motion:no-preference){
+ .a{animation:a 9s ease-in-out infinite}.b{animation:b 9s ease-in-out infinite}
+ @keyframes a{0%,45%,100%{transform:none}15%,30%{transform:translate(74px,-36px)}}
+ @keyframes b{0%,50%,100%{transform:none}65%,85%{transform:translate(-62px,30px)}}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}
+@media(max-width:820px){
+ .hero .grid,.steps,.feat,.feat.inv,.know dl,.get .grid,.code{grid-template-columns:minmax(0,1fr)}
+ .feat.inv .txt{order:0}
+ .steps{gap:32px}
+}
+@media(max-width:560px){nav a:not(.logo){font-size:15px}nav{column-gap:20px}nav .logo{width:100%}.btn{width:100%}}
+</style>
+</head>
+<body>
+<header class="hero">
+ <div class="wrap">
+  <nav aria-label="Principal">
+   <a class="logo" href="#topo" id="topo"><svg width="40" height="40" viewBox="0 0 40 40" aria-hidden="true"><defs><linearGradient id="g" x2="0" y2="1"><stop stop-color="#ffc062"/><stop offset="1" stop-color="#f09234"/></linearGradient></defs><rect width="40" height="40" rx="13" fill="url(#g)"/><rect x="9" y="11" width="22" height="16" rx="3" fill="#141816"/><path d="M16 30h8" stroke="#141816" stroke-width="2.400" stroke-linecap="round"/><path d="M17.500 14.500l7.500 3.300-3.200 1.200-1.300 3.200z" fill="#ffc062"/></svg>Assistência Remota</a>
+   <a href="#como">Como funciona</a>
+   <a href="#saber">Antes de instalar</a>
+   <a href="https://github.com/joenesbotelho-pixel/assistencia-remota">Código</a>
+  </nav>
+  <div class="grid">
+   <div class="say">
+    <h1>Use outro computador como se estivesse nele</h1>
+    <p>Mande um link, a outra pessoa aceita e a tela abre em resolução original, com mouse, teclado e som. O atraso é baixo o bastante para jogar em uma boa rede.</p>
+    <a class="btn" href="https://github.com/joenesbotelho-pixel/assistencia-remota/releases/latest/download/Instalar-AssistenciaRemota.exe"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 5.200 10.400 4v7.400H3zM11.600 3.800 21 2.400v9H11.600zM3 12.600h7.400V20L3 18.800zM11.600 12.600H21v9l-9.400-1.400z"/></svg><span>Baixar para Windows<small>Windows 10 e 11, 38 MB, grátis</small></span></a>
+   </div>
+   <svg class="duo" viewBox="0 0 600 430" role="img" aria-label="Um computador compartilha a tela e um notebook a mostra, com os ponteiros das duas pessoas">
+    <defs>
+     <path id="p" d="M0 0l0 25 6.500-6 4.500 10 5-2.200-4.500-9.800h9z" stroke="#091214" stroke-width="2" stroke-linejoin="round"/>
+     <g id="tela"><rect width="330" height="206" rx="10" fill="#17353a"/><rect x="22" y="22" width="190" height="130" rx="10" fill="#243d42"/><rect x="38" y="40" width="90" height="10" rx="5" fill="#8fd6db"/><g fill="#4a6b70"><rect x="38" y="64" width="152" height="8" rx="4"/><rect x="38" y="82" width="126" height="8" rx="4"/><rect x="38" y="100" width="142" height="8" rx="4"/></g><rect x="38" y="122" width="58" height="18" rx="7" fill="#f09234"/><rect x="230" y="22" width="78" height="60" rx="10" fill="#2f5157"/><rect x="230" y="94" width="78" height="58" rx="10" fill="#2f5157"/><rect y="180" width="330" height="26" fill="#0f2226"/><g fill="#5f9ba2"><rect x="126" y="187" width="13" height="13" rx="4"/><rect x="148" y="187" width="13" height="13" rx="4"/><rect x="170" y="187" width="13" height="13" rx="4"/><rect x="192" y="187" width="13" height="13" rx="4"/></g></g>
+    </defs>
+    <g transform="translate(232 14)"><rect x="-12" y="-12" width="354" height="230" rx="20" fill="#050a0b" stroke="#3a5a60"/><use href="#tela"/><use class="b" href="#p" x="252" y="58" fill="#eef4f0"/><path d="M135 218h60l8 34h-76z" fill="#1c3338"/><rect x="100" y="250" width="130" height="10" rx="5" fill="#2d4a50"/></g>
+    <g transform="translate(38 196)"><rect x="-10" y="-10" width="304" height="196" rx="18" fill="#050a0b" stroke="#3a5a60"/><g transform="scale(.861)"><use href="#tela"/><rect x="95" y="0" width="140" height="28" rx="9" fill="#111f22"/><g fill="#8fd6db"><rect x="107" y="8" width="13" height="13" rx="4"/><rect x="132" y="8" width="13" height="13" rx="4"/><rect x="157" y="8" width="13" height="13" rx="4"/><rect x="182" y="8" width="13" height="13" rx="4"/></g><rect x="207" y="8" width="17" height="13" rx="4" fill="#db5148"/><use class="b" href="#p" x="252" y="58" fill="#eef4f0"/><use class="a" href="#p" x="104" y="126" fill="#ffc062"/></g><path d="M-34 186h352l-14 22H-20z" fill="#2d4a50"/></g>
+   </svg>
+  </div>
+ </div>
+</header>
+
+<main>
+<section class="light" id="como">
+ <div class="wrap">
+  <h2>Do link ao controle em três passos</h2>
+  <ol class="steps">
+   <li><b aria-hidden="true">1</b><h3>Compartilhe</h3><p>No computador que será visto, clique em “Compartilhar esta tela” e mande o link que aparece.</p></li>
+   <li><b aria-hidden="true">2</b><h3>Conecte</h3><p>No outro computador, abra “Acessar outro computador”, cole o link e clique em “Conectar”.</p></li>
+   <li><b aria-hidden="true">3</b><h3>Aceite</h3><p>Quem compartilha vê o nome de quem pediu e decide. Sem esse clique, ninguém entra.</p></li>
+  </ol>
+ </div>
+</section>
+
+<section>
+ <div class="wrap">
+  <div class="feat">
+   <div class="txt"><h2>Imagem feita para não esperar</h2>
+    <p>A placa de vídeo comprime e abre a imagem. Se a rede aperta, o app reduz os dados antes de formar fila, em vez de deixar o vídeo atrasar.</p>
+    <p>Em nosso teste em 4K a 60 quadros, com uma Radeon RX 7800 XT, da captura até a imagem pronta passaram cerca de 10 ms. O tempo da sua rede se soma a isso.</p>
+    <ul><li>Resolução original, ou menor se você preferir</li><li>De 30 a 144 quadros por segundo</li><li>Funciona com e sem placa de vídeo dedicada</li><li>Som do outro computador</li></ul></div>
+   <img class="win" loading="lazy" src="img/compartilhar.webp" width="960" height="1102" alt="Janela da Assistência Remota com as opções de resolução, quadros por segundo, limite de internet, som e controle">
+  </div>
+  <div class="feat inv">
+   <div class="txt"><h2>Os dois mexem, os dois veem</h2>
+    <p>Quem acessa vê o próprio ponteiro e o da pessoa do outro lado. Quem compartilha vê o mouse se mover na própria tela. Fica fácil mostrar onde clicar.</p>
+    <ul><li>Copie um texto em um computador e cole no outro</li><li>Tela cheia, com controles que descem ao levar o mouse ao alto</li><li>Troca entre monitores</li><li>Mouse no modo jogo, que liga sozinho quando o jogo esconde o ponteiro</li></ul></div>
+   <img class="win" loading="lazy" src="img/acessar.webp" width="960" height="630" alt="Janela da Assistência Remota com o campo para colar o link e o botão Conectar">
+  </div>
+ </div>
+</section>
+
+<section class="know" id="saber">
+ <div class="wrap">
+  <h2>O que saber antes de instalar</h2>
+  <dl>
+   <div><dt>Só aceite quem você conhece</dt><dd>Quem entra vê sua tela e, se você permitir, usa seu mouse e teclado. Desconfie de quem liga pedindo acesso em nome de banco ou empresa.</dd></div>
+   <div><dt>O link vale só para aquele compartilhamento</dt><dd>Cada vez que você compartilha, a chave e a senha mudam. Ao parar, o link antigo deixa de funcionar.</dd></div>
+   <div><dt>A conexão é cifrada</dt><dd>Os computadores tentam se ligar direto. Se a rede não deixar, um servidor de apoio repassa os dados cifrados, com mais atraso.</dd></div>
+   <div><dt>Seu IP pode ser visto</dt><dd>A outra pessoa e os servidores que ajudam os computadores a se encontrar podem ver seu endereço.</dd></div>
+   <div><dt>Alguém precisa estar no outro PC</dt><dd>É preciso aceitar cada pedido. A tela de bloqueio e os avisos de administrador do Windows não aparecem para quem controla.</dd></div>
+   <div><dt>Janelas de administrador</dt><dd>Elas só obedecem se o app também for aberto como administrador. Há um botão para isso.</dd></div>
+   <div><dt>Copiar e colar leva só texto</dt><dd>Arquivos e imagens ainda não passam.</dd></div>
+   <div><dt>Alguns jogos recusam o controle</dt><dd>Jogos com anti-cheat podem ignorar o mouse e o teclado remotos. Controle de videogame ainda não funciona.</dd></div>
+  </dl>
+ </div>
+</section>
+
+<section class="get" id="baixar">
+ <div class="wrap grid">
+  <div><h2>Baixe e instale nos dois computadores</h2>
+   <p>Windows 10 ou 11 de 64 bits. Já vem com tudo de que precisa e não pede administrador. Depois, o app avisa quando houver versão nova.</p>
+   <a class="btn" href="https://github.com/joenesbotelho-pixel/assistencia-remota/releases/latest/download/Instalar-AssistenciaRemota.exe"><span>Baixar o instalador<small>38 MB</small></span></a>
+   <p class="more"><a href="https://github.com/joenesbotelho-pixel/assistencia-remota/releases">Todas as versões e códigos SHA-256</a></p></div>
+  <aside><h3>O Windows pode mostrar um aviso</h3>
+   <p>O instalador não tem assinatura digital paga, então o Windows não reconhece quem o fez. Se você baixou por esta página, clique em “Mais informações” e em “Executar assim mesmo”.</p></aside>
+ </div>
+</section>
+
+<section>
+ <div class="wrap code">
+  <div><h2>Código aberto</h2>
+   <p>Escrito em Rust, sob a licença GPL-3.0. Você pode ler, compilar e modificar.</p>
+   <a class="btn plain" href="https://github.com/joenesbotelho-pixel/assistencia-remota">Ver no GitHub</a></div>
+  <dl>
+   <div><dt>Joenes Botelho</dt><dd>Ideia e desenvolvimento. Também fez o <a href="https://joenesbotelho-pixel.github.io/prosa/">Prosa</a>.</dd></div>
+   <div><dt>Claude, IA da Anthropic</dt><dd>Ajudou a escrever o código, os testes e esta página.</dd></div>
+   <div><dt>Projetos abertos usados</dt><dd><a href="https://ffmpeg.org">FFmpeg</a> no vídeo, <a href="https://www.iroh.computer">iroh</a> na conexão, <a href="https://opus-codec.org">Opus</a> no som, egui na janela, fonte Figtree e ícones Phosphor.</dd></div>
+  </dl>
+ </div>
+</section>
+</main>
+<footer><div class="wrap"><span>Assistência Remota, por Joenes Botelho. Licença GPL-3.0</span><a href="https://github.com/joenesbotelho-pixel/assistencia-remota/issues">Relatar um problema</a></div></footer>
+</body>
+</html>

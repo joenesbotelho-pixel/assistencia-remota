@@ -43,6 +43,8 @@ pub enum ToViewer {
     Refused(String),
     /// O ponteiro some quando um jogo assume o mouse.
     PointerVisible(bool),
+    /// Quem está no outro PC mexeu o mouse: onde ele está, de 0 a 1.
+    PointerAt(f32, f32),
     /// Texto copiado.
     Clip(String),
 }

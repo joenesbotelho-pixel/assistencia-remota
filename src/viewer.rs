@@ -90,6 +90,8 @@ struct Link2 {
     /// O jogo do outro lado tomou o mouse.
     grabbed: AtomicBool,
     pointer: Mutex<Option<Pointer>>,
+    /// Onde a pessoa do outro lado pôs o ponteiro.
+    theirs: Mutex<Option<(f32, f32)>>,
     /// Tamanho da imagem, para achar as faixas pretas.
     picture: Mutex<(u32, u32)>,
     /// Tamanho da tela remota, que dá a escala do ponteiro.
@@ -137,6 +139,7 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
         window: AtomicIsize::new(0),
         grabbed: AtomicBool::new(false),
         pointer: Mutex::default(),
+        theirs: Mutex::default(),
         picture: Mutex::new((16, 9)),
         remote: Mutex::default(),
         clip: AtomicBool::new(true),
@@ -165,6 +168,10 @@ async fn session(sh: &Arc<Shared>, slot: &Mutex<Option<Connection>>, link: Link,
                 Control::Msg(ToViewer::PointerVisible(v)) => {
                     l3.grabbed.store(!v, Relaxed);
                     l3.post(WM_MODE);
+                }
+                Control::Msg(ToViewer::PointerAt(x, y)) if x.is_finite() && y.is_finite() => {
+                    *l3.theirs.lock().unwrap() = Some((x.clamp(0.0, 1.0), y.clamp(0.0, 1.0)));
+                    l3.post(WM_THEIRS);
                 }
                 Control::Msg(ToViewer::Clip(t)) if l3.clip.load(Relaxed) => clip.set(t),
                 Control::Pointer(p) => {
@@ -483,6 +490,7 @@ fn draw_loop(l: &Link2, sh: &Shared, gpu: Gpu, hwnd: HWND, rx: Receiver<ToScreen
 const WM_MODE: u32 = WM_APP + 1;
 const WM_POINTER_SHAPE: u32 = WM_APP + 2;
 const WM_TITLE: u32 = WM_APP + 3;
+const WM_THEIRS: u32 = WM_APP + 4;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Mouse {
@@ -504,7 +512,14 @@ struct Win {
     /// Desenho original do ponteiro, para refazê-lo quando a janela muda de tamanho.
     shape: RefCell<Option<Pointer>>,
     scale: Cell<f64>,
+    hot: Cell<(i32, i32)>,
     bar: RefCell<Option<std::rc::Rc<Bar>>>,
+    /// Janelinha que mostra o ponteiro do outro lado por cima da imagem.
+    ghost: Cell<HWND>,
+    /// Última posição enviada.
+    last: Cell<(f32, f32)>,
+    /// Onde o mouse daqui está, na tela.
+    mouse: Cell<(i32, i32)>,
     placement: Cell<Option<WINDOWPLACEMENT>>,
     /// Teclas apertadas, para reconhecer os atalhos daqui.
     down: RefCell<HashSet<u32>>,
@@ -535,7 +550,11 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
             cursor: Cell::new(LoadCursorW(None, IDC_ARROW)?),
             shape: RefCell::default(),
             scale: Cell::new(0.0),
+            hot: Cell::default(),
             bar: RefCell::default(),
+            ghost: Cell::default(),
+            last: Cell::new((0.5, 0.5)),
+            mouse: Cell::new((i32::MIN, 0)),
             placement: Cell::new(None),
             down: RefCell::default(),
             buttons: Cell::new(0),
@@ -559,6 +578,11 @@ fn window(l: &Arc<Link2>, sh: &Arc<Shared>, who: &str, screen: Sender<ToScreen>,
                 w.act(a);
             }
         }))?;
+        let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+        state.ghost.set(CreateWindowExW(ex, w!("Static"), w!(""), WS_POPUP, 0, 0, 1, 1, Some(hwnd), None, Some(inst), None)?);
+        // O desenho do ponteiro pode ter chegado antes da janelinha.
+        state.scale.set(0.0);
+        state.pointer(hwnd);
         *state.bar.borrow_mut() = Some(bar.clone());
         state.full_screen(hwnd);
         let _ = SetForegroundWindow(hwnd);
@@ -662,13 +686,52 @@ impl Win {
         if (self.scale.get() - k).abs() < 0.01 {
             return;
         }
-        if let Some(c) = self.shape.borrow().as_ref().and_then(|p| cursor(&resize(p, k))) {
+        let small = self.shape.borrow().as_ref().map(|p| resize(p, k));
+        if let Some((p, c)) = small.and_then(|p| cursor(&p).map(|c| (p, c))) {
             self.scale.set(k);
+            paint_ghost(self.ghost.get(), &p);
+            self.hot.set(p.hot);
+            self.theirs(h);
             let old = self.cursor.replace(c);
             if !self.captured.get() {
                 SetCursor(Some(c));
             }
             let _ = DestroyCursor(old); // o do sistema não é destruído, só recusa
+        }
+    }
+
+    /// Põe o ponteiro do outro lado no lugar, ou o esconde.
+    unsafe fn theirs(&self, h: HWND) {
+        let at = *self.l.theirs.lock().unwrap();
+        let hide = self.l.grabbed.load(Relaxed) || IsIconic(h).as_bool() || !self.focused.get();
+        match at.filter(|_| !hide) {
+            Some((x, y)) => {
+                let (r, hot) = (place(*self.l.picture.lock().unwrap(), client(h)), self.hot.get());
+                let on = |v: f32, a: i32, b: i32| a + (v * (b - a - 1) as f32).round() as i32;
+                let mut p = [POINT { x: on(x, r.left, r.right) - hot.0, y: on(y, r.top, r.bottom) - hot.1 }];
+                MapWindowPoints(Some(h), None, &mut p);
+                let _ = SetWindowPos(self.ghost.get(), Some(HWND_TOP), p[0].x, p[0].y, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            }
+            None => {
+                let _ = ShowWindow(self.ghost.get(), SW_HIDE);
+            }
+        }
+    }
+
+    /// Move o ponteiro de lá para onde está o daqui; os dois voltam a ser um só.
+    unsafe fn point(&self, h: HWND, (x, y): (i32, i32)) {
+        let r = place(*self.l.picture.lock().unwrap(), client(h));
+        let at = |v: i32, a: i32, b: i32| ((v - a) as f32 / (b - a - 1).max(1) as f32).clamp(0.0, 1.0);
+        self.last.set((at(x, r.left, r.right), at(y, r.top, r.bottom)));
+        self.meet();
+    }
+
+    fn meet(&self) {
+        if !self.captured.get() {
+            self.send(ToHost::Move(self.last.get().0, self.last.get().1));
+        }
+        if self.l.theirs.lock().unwrap().take().is_some() {
+            self.l.post(WM_THEIRS);
         }
     }
 
@@ -769,6 +832,8 @@ impl Win {
                 let _ = ReleaseCapture();
             }
         }
+        // A pessoa de lá pode ter mexido o ponteiro: o clique tem de cair onde o daqui está.
+        self.meet();
         self.send(ToHost::Button(b, down));
     }
 }
@@ -783,6 +848,25 @@ unsafe extern "system" fn keyboard(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT
     let down = matches!(wp.0 as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
     w.key(k.vkCode, k.scanCode, k.flags.0 & LLKHF_EXTENDED.0 != 0, down);
     LRESULT(1)
+}
+
+/// Pinta a janelinha com o desenho do ponteiro, com transparência ponto a ponto.
+unsafe fn paint_ghost(h: HWND, p: &Pointer) {
+    let mut bi = BITMAPINFO::default();
+    bi.bmiHeader = BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: p.w as i32, biHeight: -(p.h as i32), biPlanes: 1, biBitCount: 32, ..Default::default() };
+    let mut bits = std::ptr::null_mut();
+    let Ok(bmp) = CreateDIBSection(None, &bi, DIB_RGB_COLORS, &mut bits, None, 0) else { return };
+    // O Windows quer as cores já multiplicadas pela transparência.
+    let ready: Vec<u8> = p.bgra.chunks_exact(4).flat_map(|q| [0, 1, 2, 3].map(|i| if i == 3 { q[3] } else { (q[i] as u32 * q[3] as u32 / 255) as u8 })).collect();
+    std::ptr::copy_nonoverlapping(ready.as_ptr(), bits as *mut u8, ready.len());
+    let dc = CreateCompatibleDC(None);
+    let old = SelectObject(dc, bmp.into());
+    let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
+    let (size, from) = (SIZE { cx: p.w as i32, cy: p.h as i32 }, POINT::default());
+    let _ = UpdateLayeredWindow(h, None, None, Some(&size), Some(dc), Some(&from), COLORREF(0), Some(&blend), ULW_ALPHA);
+    SelectObject(dc, old);
+    let _ = DeleteDC(dc);
+    let _ = DeleteObject(bmp.into());
 }
 
 /// Muda o tamanho do ponteiro pela média dos pontos, para não serrilhar.
@@ -853,6 +937,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             w.buttons.set(0);
             w.send(ToHost::ReleaseAll);
             w.update(h);
+            w.theirs(h);
             if let Some(b) = w.bar.borrow().as_ref() {
                 b.hide();
             }
@@ -860,12 +945,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
         WM_SIZE | WM_MOVE => {
             w.update(h);
             w.pointer(h);
+            w.theirs(h);
             if let Some(b) = w.bar.borrow().as_ref() {
                 b.place();
             }
             let _ = w.screen.send(ToScreen::Redraw);
         }
-        WM_MODE => w.update(h),
+        WM_MODE => {
+            w.update(h);
+            w.theirs(h);
+        }
+        WM_THEIRS => w.theirs(h),
         WM_TITLE => {
             w.title(h);
             w.refresh_bar();
@@ -895,9 +985,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
                     b.show(Duration::from_millis(1200));
                 }
             }
-            let r = place(*w.l.picture.lock().unwrap(), client(h));
-            let at = |v: i32, a: i32, b: i32| ((v - a) as f32 / (b - a - 1).max(1) as f32).clamp(0.0, 1.0);
-            w.send(ToHost::Move(at(x, r.left, r.right), at(y, r.top, r.bottom)));
+            // O Windows repete este aviso quando uma janela muda sob o ponteiro parado.
+            let mut at = [POINT { x, y }];
+            MapWindowPoints(Some(h), None, &mut at);
+            if w.mouse.replace((at[0].x, at[0].y)) != (at[0].x, at[0].y) {
+                w.point(h, (x, y));
+            }
         }
         WM_INPUT => {
             if w.captured.get() {
@@ -918,7 +1011,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRE
             w.button(h, 2 + (wp.0 >> 16) as u8, msg == WM_XBUTTONDOWN);
             return LRESULT(1);
         }
-        WM_MOUSEWHEEL => w.send(ToHost::Wheel((wp.0 >> 16) as i16 as i32, 0)),
+        WM_MOUSEWHEEL => {
+            w.meet();
+            w.send(ToHost::Wheel((wp.0 >> 16) as i16 as i32, 0));
+        }
         WM_MOUSEHWHEEL => w.send(ToHost::Wheel(0, (wp.0 >> 16) as i16 as i32)),
         _ => return other(),
     }

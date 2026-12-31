@@ -184,6 +184,7 @@ struct Session {
     flow: Mutex<Flow>,
     packer: Mutex<Packer>,
     screen: Arc<Mutex<RECT>>,
+    moved: crate::input::Moved,
     need_key: AtomicBool,
     slow: AtomicBool,
     pace: Pace,
@@ -206,6 +207,7 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
         flow: Mutex::new(Flow::new(o.max_bits, Instant::now())),
         packer: Mutex::default(),
         screen: Arc::default(),
+        moved: Arc::default(),
         need_key: AtomicBool::new(true),
         slow: AtomicBool::new(false),
         pace,
@@ -217,9 +219,9 @@ async fn serve(conn: &Connection, sh: &Arc<Shared>, o: Options, mut tx: SendStre
             let _ = c.send(proto::json(&ToViewer::Clip(t)));
         }
     });
-    let place = s.screen.clone();
+    let (place, moved) = (s.screen.clone(), s.moved.clone());
     std::thread::spawn(move || {
-        let mut i = Input::new(place);
+        let mut i = Input::new(place, moved);
         events.iter().for_each(|e| i.apply(&e));
     });
     let sound = o.sound;
@@ -295,7 +297,7 @@ fn video(s: &Session, o: &Options, accepts: &[Codec], screen: (u32, u32)) {
     let _smooth = crate::Smooth::new();
     // SAFETY: pede ao Windows para não apagar a tela; vale só para esta thread.
     unsafe { SetThreadExecutionState(ES_CONTINUOUS | ES_DISPLAY_REQUIRED | ES_SYSTEM_REQUIRED) };
-    let mut st = Stream { number: 0, bad: vec![], max: o.size, screen, visible: true, hidden_since: None };
+    let mut st = Stream { number: 0, bad: vec![], max: o.size, screen, visible: true, hidden_since: None, seen: (0, 0), shape: None };
     while s.conn.close_reason().is_none() {
         let list = monitors();
         let index = s.shared.monitor.load(Relaxed);
@@ -323,6 +325,10 @@ struct Stream {
     screen: (u32, u32),
     visible: bool,
     hidden_since: Option<Instant>,
+    /// Último desenho do ponteiro enviado.
+    shape: Option<crate::video::capture::Pointer>,
+    /// Última posição do ponteiro.
+    seen: (i32, i32),
 }
 
 /// Depois que a tela para, repete a imagem algumas vezes para ela ganhar nitidez.
@@ -351,7 +357,15 @@ impl Stream {
             std::thread::sleep(due.saturating_duration_since(Instant::now()));
             self.pointer(s);
             let wait = if polish > 0 || pending { step } else { Duration::from_millis(50) };
-            match cap.next(wait, |p| drop(s.out.send(proto::pointer(&p)))) {
+            // O Windows repete o desenho mesmo sem ele mudar.
+            let shape = &mut self.shape;
+            let grab = cap.next(wait, |p| {
+                if shape.as_ref() != Some(&p) {
+                    let _ = s.out.send(proto::pointer(&p));
+                    *shape = Some(p);
+                }
+            });
+            match grab {
                 Grab::Lost => return Ok(()),
                 Grab::Frame => (have, polish, pending) = (true, POLISH, true),
                 Grab::Nothing => {}
@@ -424,6 +438,17 @@ impl Stream {
         // SAFETY: estrutura local com o tamanho informado.
         if unsafe { GetCursorInfo(&mut c) }.is_err() {
             return;
+        }
+        // Se não fomos nós que o levamos para lá, foi a pessoa daqui: mostra ao outro lado.
+        let ours = s.moved.lock().unwrap().is_some_and(|t| t.elapsed() < Duration::from_millis(150));
+        let (at, r) = ((c.ptScreenPos.x, c.ptScreenPos.y), *s.screen.lock().unwrap());
+        let inside = at.0 >= r.left && at.0 < r.right && at.1 >= r.top && at.1 < r.bottom;
+        if at != self.seen && inside {
+            self.seen = at;
+            if !ours {
+                let part = |v: i32, a: i32, b: i32| (v - a) as f32 / (b - a - 1).max(1) as f32;
+                let _ = s.out.send(proto::json(&ToViewer::PointerAt(part(at.0, r.left, r.right), part(at.1, r.top, r.bottom))));
+            }
         }
         let shown = c.flags.0 & CURSOR_SHOWING.0 != 0;
         // Alguns programas o escondem por um instante; só vale se durar.

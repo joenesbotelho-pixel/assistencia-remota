@@ -11,6 +11,7 @@ mod proto;
 mod theme;
 mod tunnel;
 mod ui;
+mod update;
 mod video;
 mod viewer;
 
@@ -129,6 +130,11 @@ fn main() -> eframe::Result {
         #[cfg(debug_assertions)]
         Some("laco") => {
             round_trip();
+            return Ok(());
+        }
+        #[cfg(debug_assertions)]
+        Some("atualizar") => {
+            update::try_out();
             return Ok(());
         }
         _ => {}
