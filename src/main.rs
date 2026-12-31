@@ -111,7 +111,7 @@ fn main() -> eframe::Result {
         _ => {}
     }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_title("Assistência Remota").with_inner_size([640.0, 760.0]).with_min_inner_size([620.0, 480.0]),
+        viewport: egui::ViewportBuilder::default().with_title("Assistência Remota").with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icone.png")).unwrap_or_default()).with_inner_size([640.0, 760.0]).with_min_inner_size([620.0, 480.0]),
         ..Default::default()
     };
     eframe::run_native("Assistência Remota", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))

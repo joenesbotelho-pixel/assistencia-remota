@@ -4,7 +4,7 @@ Ver e controlar outro computador com Windows 10 ou 11 por um link, com atraso ba
 
 ## Usar
 
-1. Copie a pasta `AssistenciaRemota` para os dois computadores e abra `AssistenciaRemota.exe`.
+1. Rode `Instalar-AssistenciaRemota-<versão>.exe` nos dois computadores. Não pede administrador nem precisa de mais nada.
 2. Em quem será visto: **Compartilhar esta tela**, copie o link e mande.
 3. Em quem vai ver: **Acessar outro computador**, cole o link e conecte.
 4. Quem compartilha clica em **Aceitar**.
@@ -23,7 +23,7 @@ No modo automático, o mouse vira "mira" quando um jogo esconde o ponteiro.
 | `input.rs` | Mouse e teclado pelo `SendInput` do Windows |
 | `host.rs`, `viewer.rs`, `ui.rs` | Quem compartilha, quem assiste e a janela principal |
 
-`montar.ps1` baixa o FFmpeg, compila e gera `dist`. `AssistenciaRemota.exe medir` compara os codificadores deste PC (na versão de desenvolvimento). Testes: `cargo test`; os que mexem o mouse, `cargo test -- --include-ignored`.
+`montar.ps1` baixa o FFmpeg, compila e gera o instalador em `dist`. `AssistenciaRemota.exe medir` compara os codificadores deste PC (na versão de desenvolvimento). Testes: `cargo test`; os que mexem o mouse, `cargo test -- --include-ignored`.
 
 ## Limites
 
