@@ -1,0 +1,8 @@
+# Sem depender do Visual C++ instalado no PC de quem usa.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
+# Baixados pelo `montar.ps1`.
+[env]
+FFMPEG_DIR = { value = "runtime/ffmpeg", relative = true }
+LIBCLANG_PATH = { value = "runtime/libclang/libclang-18.1.1.data/platlib/clang/native", relative = true }
